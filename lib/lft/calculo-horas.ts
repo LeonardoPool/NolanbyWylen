@@ -20,8 +20,10 @@ export interface JornadaDiariaCalculada {
   finDescanso: EventoAsistenciaSimple | null;
   salida: EventoAsistenciaSimple | null;
   minutosTrabajadosEfectivos: number;
+  horasEfectivas?: number; // Horas efectivas totales trabajadas (Bruto - Descanso)
   minutosDescanso: number;
   horasOrdinarias: number;
+  horasExtra?: number; // Horas extras totales realizadas posterior al horario laboral
   horasExtraDobles: number;
   horasExtraTriples: number;
   esRetardo: boolean;
@@ -30,7 +32,9 @@ export interface JornadaDiariaCalculada {
 }
 
 export interface ResumenSemanalLFT {
+  horasEfectivasTotales?: number;
   horasOrdinariasTotales: number;
+  horasExtraTotales?: number; // Total horas extras realizadas
   horasExtraDoblesTotales: number;
   horasExtraTriplesTotales: number;
   totalRetardos: number;
@@ -244,8 +248,10 @@ export function procesarJornadaDiaria(
       finDescanso: null,
       salida: null,
       minutosTrabajadosEfectivos: 0,
+      horasEfectivas: 0,
       minutosDescanso: 0,
       horasOrdinarias: 0,
+      horasExtra: 0,
       horasExtraDobles: 0,
       horasExtraTriples: 0,
       esRetardo: false,
@@ -260,19 +266,59 @@ export function procesarJornadaDiaria(
   const esRetardo = !esDiaDescanso && minutosEntrada > limiteTolerancia;
   const minutosRetardo = esRetardo ? minutosEntrada - horaEntradaProgramadaMin : 0;
 
-  // Si aún no hay salida
+  // Si aún no hay salida (Jornada en curso)
   if (!salida) {
+    let minutosEfectivosEnCurso = 0;
+    let minutosDescansoEnCurso = 0;
+    const ahora = new Date();
+    const tiempoEntrada = new Date(entrada.fechaHora).getTime();
+
+    if (!isNaN(tiempoEntrada) && ahora.getTime() > tiempoEntrada) {
+      if (inicioDescanso && finDescanso) {
+        const msDesc =
+          new Date(finDescanso.fechaHora).getTime() - new Date(inicioDescanso.fechaHora).getTime();
+        minutosDescansoEnCurso = Math.max(0, Math.floor(msDesc / (1000 * 60)));
+      } else if (inicioDescanso && !finDescanso) {
+        const msDesc = ahora.getTime() - new Date(inicioDescanso.fechaHora).getTime();
+        minutosDescansoEnCurso = Math.max(0, Math.floor(msDesc / (1000 * 60)));
+      }
+
+      const msTranscurridos = ahora.getTime() - tiempoEntrada;
+      const minutosTranscurridos = Math.max(0, Math.floor(msTranscurridos / (1000 * 60)));
+      minutosEfectivosEnCurso = Math.max(0, minutosTranscurridos - minutosDescansoEnCurso);
+    }
+
+    // Horas extras en curso si ya transcurrió el horario laboral estipulado
+    let minutosExtraEnCurso = 0;
+    if (esDiaDescanso) {
+      minutosExtraEnCurso = minutosEfectivosEnCurso;
+    } else {
+      const minutosAhoraMerida = obtenerMinutosDelDiaMerida(ahora);
+      if (minutosAhoraMerida > horaSalidaProgramadaMin) {
+        const excesoSobreSalida = minutosAhoraMerida - horaSalidaProgramadaMin;
+        minutosExtraEnCurso = Math.min(minutosEfectivosEnCurso, excesoSobreSalida);
+      }
+    }
+
+    const horasEfectivasEnCurso = parseFloat((minutosEfectivosEnCurso / 60).toFixed(2));
+    const horasExtraEnCurso = parseFloat((minutosExtraEnCurso / 60).toFixed(2));
+    const horasOrdinariasEnCurso = parseFloat(Math.max(0, horasEfectivasEnCurso - horasExtraEnCurso).toFixed(2));
+    const horasExtraDoblesEnCurso = Math.min(horasExtraEnCurso, 3);
+    const horasExtraTriplesEnCurso = parseFloat(Math.max(0, horasExtraEnCurso - 3).toFixed(2));
+
     return {
       fecha: fechaDiaStr,
       entrada,
       inicioDescanso,
       finDescanso,
       salida: null,
-      minutosTrabajadosEfectivos: 0,
-      minutosDescanso: 0,
-      horasOrdinarias: 0,
-      horasExtraDobles: 0,
-      horasExtraTriples: 0,
+      minutosTrabajadosEfectivos: minutosEfectivosEnCurso,
+      horasEfectivas: horasEfectivasEnCurso,
+      minutosDescanso: minutosDescansoEnCurso,
+      horasOrdinarias: horasOrdinariasEnCurso,
+      horasExtra: horasExtraEnCurso,
+      horasExtraDobles: horasExtraDoblesEnCurso,
+      horasExtraTriples: horasExtraTriplesEnCurso,
       esRetardo,
       minutosRetardo,
       estadoJornada: "EN_CURSO",
@@ -291,12 +337,12 @@ export function procesarJornadaDiaria(
     minutosDescanso = Math.max(0, Math.floor(msDescanso / (1000 * 60)));
   }
 
-  // Tiempo efectivo trabajado
+  // Tiempo efectivo trabajado (Bruto - Descanso)
   const minutosEfectivos = Math.max(0, minutosBrutos - minutosDescanso);
+  const horasEfectivas = parseFloat((minutosEfectivos / 60).toFixed(2));
 
-  // EVALUACIÓN DE HORAS EXTRAS SEGÚN REGLA DE SALIDA:
-  // "del horario final laboral el empleado puede marcar horas extras solo y siempre que esté
-  // al menos 15 minutos después de la hora de salida y ahí corre el tiempo en minutos y horas del tiempo extra."
+  // EVALUACIÓN DE HORAS EXTRAS:
+  // Se toman como referencia después del horario laboral estipulado.
   let minutosExtraDia = 0;
 
   if (esDiaDescanso) {
@@ -305,17 +351,16 @@ export function procesarJornadaDiaria(
   } else {
     const minutosSalida = obtenerMinutosDelDiaMerida(salida.fechaHora);
     const diferenciaSobreSalida = minutosSalida - horaSalidaProgramadaMin;
-    const umbralMinutos = configHorario.horasExtras.minutosMinimosToleranciaSalida || 15;
 
-    // Solo corre tiempo extra si superó el umbral de al menos 15 minutos
-    if (diferenciaSobreSalida >= umbralMinutos) {
-      minutosExtraDia = Math.min(minutosEfectivos, Math.max(0, diferenciaSobreSalida));
+    // Cualquier tiempo laborado posterior al horario de salida estipulado cuenta como horas extras
+    if (diferenciaSobreSalida > 0) {
+      minutosExtraDia = Math.min(minutosEfectivos, diferenciaSobreSalida);
     } else {
       minutosExtraDia = 0;
     }
   }
 
-  // Minutos ordinarios: el tiempo efectivo restante que no es tiempo extra
+  // Minutos ordinarios: el tiempo efectivo dentro del horario estipulado
   const minutosOrdinarios = Math.max(0, minutosEfectivos - minutosExtraDia);
   const horasOrdinarias = parseFloat((minutosOrdinarios / 60).toFixed(2));
   const horasExtraDia = parseFloat((minutosExtraDia / 60).toFixed(2));
@@ -335,8 +380,10 @@ export function procesarJornadaDiaria(
     finDescanso,
     salida,
     minutosTrabajadosEfectivos: minutosEfectivos,
+    horasEfectivas,
     minutosDescanso,
     horasOrdinarias,
+    horasExtra: horasExtraDia,
     horasExtraDobles: horasExtraDoblesDia,
     horasExtraTriples: horasExtraTriplesDia,
     esRetardo,
@@ -355,6 +402,7 @@ export function consolidarPeriodoLFT(
   resumen: ResumenSemanalLFT;
 } {
   let acumuladorHorasDoblesSemana = 0;
+  let totalEfectivas = 0;
   let totalOrdinarias = 0;
   let totalDobles = 0;
   let totalTriples = 0;
@@ -365,6 +413,7 @@ export function consolidarPeriodoLFT(
     if (j.estadoJornada === "SIN_REGISTROS") return j;
 
     diasLaborados += 1;
+    totalEfectivas += j.horasEfectivas || 0;
     totalOrdinarias += j.horasOrdinarias;
     if (j.esRetardo) totalRetardos += 1;
 
@@ -385,8 +434,11 @@ export function consolidarPeriodoLFT(
     totalDobles += doblesFinal;
     totalTriples += triplesFinal;
 
+    const totalExtrasDia = parseFloat((doblesFinal + triplesFinal).toFixed(2));
+
     return {
       ...j,
+      horasExtra: totalExtrasDia,
       horasExtraDobles: parseFloat(doblesFinal.toFixed(2)),
       horasExtraTriples: parseFloat(triplesFinal.toFixed(2)),
     };
@@ -395,7 +447,9 @@ export function consolidarPeriodoLFT(
   return {
     jornadasAjustadas,
     resumen: {
+      horasEfectivasTotales: parseFloat(totalEfectivas.toFixed(2)),
       horasOrdinariasTotales: parseFloat(totalOrdinarias.toFixed(2)),
+      horasExtraTotales: parseFloat((totalDobles + totalTriples).toFixed(2)),
       horasExtraDoblesTotales: parseFloat(totalDobles.toFixed(2)),
       horasExtraTriplesTotales: parseFloat(totalTriples.toFixed(2)),
       totalRetardos,

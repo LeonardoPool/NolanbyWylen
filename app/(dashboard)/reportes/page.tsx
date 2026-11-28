@@ -5,6 +5,7 @@ import { obtenerCatalogoEmpleados } from "@/features/empleados/actions";
 import { ReportesVista } from "@/features/reportes/components/reportes-vista";
 import { Card, CardContent } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
+import { obtenerRangoPeriodoMerida } from "@/lib/utils/fechas-laborales";
 
 function ReportesSkeleton() {
   return (
@@ -29,27 +30,12 @@ function ReportesSkeleton() {
 async function ReportesContenido() {
   await connection();
 
-  const ahora = new Date();
-  const dia = ahora.getDate();
-  let inicio = new Date(ahora);
-  let fin = new Date(ahora);
-
-  // Quincena actual por defecto
-  if (dia <= 15) {
-    inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-    fin = new Date(ahora.getFullYear(), ahora.getMonth(), 15);
-  } else {
-    inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 16);
-    fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-  }
-
-  const iniStr = inicio.toISOString().slice(0, 10);
-  const finStr = fin.toISOString().slice(0, 10);
+  const { fechaInicio, fechaFin } = obtenerRangoPeriodoMerida("quincena_actual");
 
   const [reporteRes, empleadosRes] = await Promise.all([
     obtenerReporteInspeccionSTPS({
-      fechaInicio: iniStr,
-      fechaFin: finStr,
+      fechaInicio,
+      fechaFin,
       empleadoId: "todos",
     }),
     obtenerCatalogoEmpleados(),
@@ -59,8 +45,8 @@ async function ReportesContenido() {
     <ReportesVista
       reporteInicial={reporteRes}
       empleados={empleadosRes.empleados}
-      fechaInicioDefault={iniStr}
-      fechaFinDefault={finStr}
+      fechaInicioDefault={fechaInicio}
+      fechaFinDefault={fechaFin}
     />
   );
 }

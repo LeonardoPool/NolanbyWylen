@@ -131,3 +131,163 @@ export function obtenerRangoDiaMeridaEnUtc(fechaYmd?: string): { inicioUtc: stri
   };
 }
 
+/**
+ * Convierte una fecha YYYY-MM-DD y hora HH:mm ingresadas en horario local America/Merida a un ISO String en UTC.
+ * Mérida es UTC-6 (sin horario de verano), por lo que se suman 6 horas a la hora local para obtener UTC.
+ */
+export function convertirFechaHoraMeridaAUtc(fechaYmd: string, horaHhMm: string): string {
+  const [y, m, d] = fechaYmd.split("-").map(Number);
+  const [h, min] = horaHhMm.split(":").map(Number);
+  const dateUtc = new Date(Date.UTC(y, m - 1, d, (h || 0) + 6, min || 0, 0, 0));
+  return dateUtc.toISOString();
+}
+
+/**
+ * Formatea una fecha/hora ISO en hora legible en America/Merida (ej. "08:30 a. m." o "06:15 p. m.").
+ * Garantiza que sin importar la zona horaria del navegador, servidor o dispositivo móvil,
+ * se muestre siempre la hora real de Mérida, Yucatán.
+ */
+export function formatearHoraMerida(
+  isoStr?: string | null,
+  opciones: { hour12?: boolean } = { hour12: true }
+): string {
+  if (!isoStr) return "--:--";
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "--:--";
+    return d.toLocaleTimeString("es-MX", {
+      timeZone: ZONA_HORARIA_MERIDA,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: opciones.hour12 ?? true,
+    });
+  } catch {
+    return "--:--";
+  }
+}
+
+/**
+ * Formatea una fecha/hora ISO o YYYY-MM-DD en fecha legible en America/Merida (ej. "28 nov 2026").
+ */
+export function formatearFechaCortaMerida(isoStr?: string | null): string {
+  if (!isoStr) return "—";
+  try {
+    if (isoStr.length === 10 && isoStr.includes("-")) {
+      const [y, m, d] = isoStr.split("-").map(Number);
+      return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).toLocaleDateString("es-MX", {
+        timeZone: ZONA_HORARIA_MERIDA,
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+    }
+    const d = new Date(isoStr);
+    return d.toLocaleDateString("es-MX", {
+      timeZone: ZONA_HORARIA_MERIDA,
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+  } catch {
+    return "—";
+  }
+}
+
+/**
+ * Calcula rangos de fechas de calendario laboral (quincenas, semanas, meses, hoy)
+ * estrictamente anclados a la fecha actual de America/Merida.
+ * Previene el error común de desplazamiento horario donde a partir de las 18:00 hrs
+ * locales de Mérida los servidores en UTC ya evalúan el día de mañana.
+ */
+export function obtenerRangoPeriodoMerida(
+  tipo:
+    | "hoy"
+    | "semana_actual"
+    | "quincena_actual"
+    | "quincena_anterior"
+    | "mes_actual"
+    | "mes_anterior" = "quincena_actual"
+): { fechaInicio: string; fechaFin: string } {
+  const hoyStr = obtenerFechaHoyMerida(); // YYYY-MM-DD en America/Merida
+  const [anio, mes, dia] = hoyStr.split("-").map(Number);
+
+  if (tipo === "hoy") {
+    return { fechaInicio: hoyStr, fechaFin: hoyStr };
+  }
+
+  if (tipo === "semana_actual") {
+    const dateUtc = new Date(Date.UTC(anio, mes - 1, dia, 12, 0, 0));
+    const dayOfWeek = dateUtc.getUTCDay(); // 0=Dom, 1=Lun, ..., 6=Sáb
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const lunesStr = sumarDiasAFecha(hoyStr, diffToMonday);
+    const domingoStr = sumarDiasAFecha(lunesStr, 6);
+    return { fechaInicio: lunesStr, fechaFin: domingoStr };
+  }
+
+  if (tipo === "quincena_actual") {
+    const mesStr = String(mes).padStart(2, "0");
+    if (dia <= 15) {
+      return {
+        fechaInicio: `${anio}-${mesStr}-01`,
+        fechaFin: `${anio}-${mesStr}-15`,
+      };
+    } else {
+      const ultimoDia = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+      return {
+        fechaInicio: `${anio}-${mesStr}-16`,
+        fechaFin: `${anio}-${mesStr}-${ultimoDia}`,
+      };
+    }
+  }
+
+  if (tipo === "quincena_anterior") {
+    if (dia <= 15) {
+      let prevAnio = anio;
+      let prevMes = mes - 1;
+      if (prevMes === 0) {
+        prevMes = 12;
+        prevAnio -= 1;
+      }
+      const prevMesStr = String(prevMes).padStart(2, "0");
+      const ultimoDia = new Date(Date.UTC(prevAnio, prevMes, 0)).getUTCDate();
+      return {
+        fechaInicio: `${prevAnio}-${prevMesStr}-16`,
+        fechaFin: `${prevAnio}-${prevMesStr}-${ultimoDia}`,
+      };
+    } else {
+      const mesStr = String(mes).padStart(2, "0");
+      return {
+        fechaInicio: `${anio}-${mesStr}-01`,
+        fechaFin: `${anio}-${mesStr}-15`,
+      };
+    }
+  }
+
+  if (tipo === "mes_actual") {
+    const mesStr = String(mes).padStart(2, "0");
+    const ultimoDia = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+    return {
+      fechaInicio: `${anio}-${mesStr}-01`,
+      fechaFin: `${anio}-${mesStr}-${ultimoDia}`,
+    };
+  }
+
+  if (tipo === "mes_anterior") {
+    let prevAnio = anio;
+    let prevMes = mes - 1;
+    if (prevMes === 0) {
+      prevMes = 12;
+      prevAnio -= 1;
+    }
+    const prevMesStr = String(prevMes).padStart(2, "0");
+    const ultimoDia = new Date(Date.UTC(prevAnio, prevMes, 0)).getUTCDate();
+    return {
+      fechaInicio: `${prevAnio}-${prevMesStr}-01`,
+      fechaFin: `${prevAnio}-${prevMesStr}-${ultimoDia}`,
+    };
+  }
+
+  return { fechaInicio: hoyStr, fechaFin: hoyStr };
+}
+
+

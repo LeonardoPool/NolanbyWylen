@@ -19,6 +19,10 @@ import {
   Sparkles,
   Users,
   Timer,
+  Eye,
+  EyeOff,
+  Lock,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +31,9 @@ import { notify } from "@/lib/feedback/toast";
 import {
   actualizarConfiguracionTaller,
   actualizarHorarioLaboralConfig,
+  guardarPasswordAdicional,
+  eliminarPasswordAdicional,
+  type EstadoPasswordAdicional,
   type ConfiguracionTallerRow,
 } from "../actions";
 import {
@@ -46,6 +53,7 @@ interface ConfiguracionVistaProps {
   empleados?: EmpleadoRow[];
   permisosIniciales?: PermisoConEmpleado[];
   horarioInicial?: HorarioLaboralConfig;
+  estadoPasswordAdicionalInicial?: EstadoPasswordAdicional;
   esAdmin: boolean;
 }
 
@@ -54,12 +62,22 @@ export function ConfiguracionVista({
   empleados = [],
   permisosIniciales = [],
   horarioInicial,
+  estadoPasswordAdicionalInicial,
   esAdmin,
 }: ConfiguracionVistaProps) {
   const [config, setConfig] = useState<ConfiguracionTallerRow>(configuracionInicial);
   const [isPending, startTransition] = useTransition();
   const [isPendingHorario, startTransitionHorario] = useTransition();
   const [obteniendoGps, setObteniendoGps] = useState(false);
+
+  // Estado para Contraseña Adicional del Administrador
+  const [estadoPass, setEstadoPass] = useState<EstadoPasswordAdicional>(
+    estadoPasswordAdicionalInicial || { configurada: false }
+  );
+  const [nuevaPassword, setNuevaPassword] = useState("");
+  const [confirmarPassword, setConfirmarPassword] = useState("");
+  const [mostrarPassword, setMostrarPassword] = useState(false);
+  const [isPendingPassword, startPasswordTransition] = useTransition();
 
   // Form states - Geocerca y Taller
   const [nombreTaller, setNombreTaller] = useState(config.nombre_taller);
@@ -350,6 +368,58 @@ export function ConfiguracionVista({
       }
       setConfig(res.configuracion);
       notify.success("Configuración actualizada", res.message || "Cambios guardados con éxito.");
+    });
+  }
+
+  function handleGuardarPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!esAdmin) {
+      notify.warning("Solo lectura", "Solo un administrador puede configurar contraseñas adicionales.");
+      return;
+    }
+    if (nuevaPassword.length < 6) {
+      notify.warning("Longitud insuficiente", "La contraseña adicional debe contener al menos 6 caracteres.");
+      return;
+    }
+    if (nuevaPassword !== confirmarPassword) {
+      notify.error("No coinciden", "Las contraseñas no coinciden. Por favor verifícalas.");
+      return;
+    }
+
+    startPasswordTransition(async () => {
+      const res = await guardarPasswordAdicional(nuevaPassword);
+      if (res.success) {
+        notify.success("Contraseña adicional configurada", res.message || "Operación exitosa.");
+        setEstadoPass({
+          configurada: true,
+          fechaActualizacion: new Date().toISOString(),
+        });
+        setNuevaPassword("");
+        setConfirmarPassword("");
+      } else {
+        notify.error("Error al guardar contraseña", res.error || "No se pudo registrar la contraseña adicional.");
+      }
+    });
+  }
+
+  function handleEliminarPassword() {
+    if (!esAdmin) return;
+    if (
+      !confirm(
+        "¿Estás seguro de que deseas eliminar la contraseña adicional? Se mantendrá únicamente tu contraseña principal de Supabase Auth."
+      )
+    ) {
+      return;
+    }
+
+    startPasswordTransition(async () => {
+      const res = await eliminarPasswordAdicional();
+      if (res.success) {
+        notify.success("Contraseña adicional eliminada", res.message || "Operación exitosa.");
+        setEstadoPass({ configurada: false });
+      } else {
+        notify.error("Error al eliminar", res.error || "No se pudo eliminar la contraseña adicional.");
+      }
     });
   }
 
@@ -1135,6 +1205,146 @@ export function ConfiguracionVista({
             empleados={empleados}
             esAdmin={esAdmin}
           />
+        </CardContent>
+      </Card>
+
+      {/* SECCIÓN: SEGURIDAD Y CONTRASEÑA DE ADMINISTRADOR (CREDENCIAL ADICIONAL) */}
+      <Card className="border-indigo-200/90 shadow-xs overflow-hidden">
+        <CardHeader className="pb-3 border-b border-zinc-100 bg-gradient-to-r from-indigo-50/40 via-white to-white">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-zinc-900">
+                <Lock className="h-4 w-4 text-indigo-600" />
+                Seguridad y Contraseña de Administrador
+              </CardTitle>
+              <CardDescription>
+                Configura una contraseña adicional para tu cuenta de administrador. Ambas contraseñas funcionarán de manera simultánea para iniciar sesión, permitiéndote probar la nueva clave de acceso sin perder la actual.
+              </CardDescription>
+            </div>
+            <div>
+              {estadoPass.configurada ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Contraseña adicional activa
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-zinc-100 text-zinc-600 border border-zinc-200">
+                  Solo contraseña principal activa
+                </span>
+              )}
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="pt-5 space-y-4">
+          <div className="rounded-xl border border-indigo-100 bg-indigo-50/30 p-3.5 text-xs text-indigo-950 space-y-1">
+            <p className="font-semibold flex items-center gap-1.5 text-indigo-900">
+              <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+              ¿Cómo funciona la contraseña adicional?
+            </p>
+            <p className="text-[11px] leading-relaxed text-indigo-900/80">
+              Al guardar una nueva contraseña aquí, <strong>no se reemplaza tu contraseña actual</strong>. El sistema la registrará como una segunda credencial válida para tu usuario administrador. Podrás ingresar usando cualquiera de las dos contraseñas en la pantalla de inicio de sesión mientras decides qué hacer con la anterior.
+            </p>
+            {estadoPass.fechaActualizacion && (
+              <p className="text-[10px] text-indigo-600/70 pt-1">
+                Última actualización de contraseña adicional:{" "}
+                {new Date(estadoPass.fechaActualizacion).toLocaleString("es-MX", {
+                  timeZone: "America/Merida",
+                })}
+              </p>
+            )}
+          </div>
+
+          <form onSubmit={handleGuardarPassword} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700">
+                  Nueva Contraseña Adicional
+                </label>
+                <div className="relative">
+                  <input
+                    type={mostrarPassword ? "text" : "password"}
+                    value={nuevaPassword}
+                    onChange={(e) => setNuevaPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    disabled={!esAdmin || isPendingPassword}
+                    required
+                    className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 pr-10 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setMostrarPassword(!mostrarPassword)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600"
+                  >
+                    {mostrarPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700">
+                  Confirmar Contraseña Adicional
+                </label>
+                <div className="relative">
+                  <input
+                    type={mostrarPassword ? "text" : "password"}
+                    value={confirmarPassword}
+                    onChange={(e) => setConfirmarPassword(e.target.value)}
+                    placeholder="Repite la contraseña"
+                    disabled={!esAdmin || isPendingPassword}
+                    required
+                    className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 pr-10 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-zinc-100"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-zinc-100">
+              <div className="text-[11px] text-zinc-500">
+                {estadoPass.configurada ? (
+                  <span>Puedes actualizarla en cualquier momento o eliminarla para volver solo a la principal.</span>
+                ) : (
+                  <span>Introduce tu nueva contraseña adicional y haz clic en Guardar.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                {estadoPass.configurada && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleEliminarPassword}
+                    disabled={!esAdmin || isPendingPassword}
+                    className="text-xs text-rose-700 hover:bg-rose-50 border-rose-200 flex-1 sm:flex-none"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 mr-1" />
+                    Eliminar Adicional
+                  </Button>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={!esAdmin || isPendingPassword || !nuevaPassword}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs flex-1 sm:flex-none"
+                >
+                  {isPendingPassword ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                      Guardando...
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5 mr-1.5" />
+                      {estadoPass.configurada ? "Actualizar Contraseña Adicional" : "Guardar Contraseña Adicional"}
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </form>
         </CardContent>
       </Card>
 

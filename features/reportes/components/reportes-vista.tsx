@@ -27,6 +27,10 @@ import {
   type ReporteEmpleadoLFT,
 } from "../actions";
 import type { EmpleadoRow } from "@/features/empleados/actions";
+import {
+  obtenerRangoPeriodoMerida,
+  formatearHoraMerida,
+} from "@/lib/utils/fechas-laborales";
 
 interface ReportesVistaProps {
   reporteInicial: RespuestaReporteInspeccion;
@@ -58,38 +62,7 @@ export function ReportesVista({
   }
 
   function aplicarPeriodoRapido(tipo: "quincena_actual" | "mes_actual" | "quincena_anterior" | "mes_anterior") {
-    const ahora = new Date();
-    let ini = new Date(ahora);
-    let fin = new Date(ahora);
-
-    if (tipo === "quincena_actual") {
-      const dia = ahora.getDate();
-      if (dia <= 15) {
-        ini = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth(), 15);
-      } else {
-        ini = new Date(ahora.getFullYear(), ahora.getMonth(), 16);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-      }
-    } else if (tipo === "mes_actual") {
-      ini = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-      fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-    } else if (tipo === "quincena_anterior") {
-      const dia = ahora.getDate();
-      if (dia <= 15) {
-        ini = new Date(ahora.getFullYear(), ahora.getMonth() - 1, 16);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth(), 0);
-      } else {
-        ini = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth(), 15);
-      }
-    } else if (tipo === "mes_anterior") {
-      ini = new Date(ahora.getFullYear(), ahora.getMonth() - 1, 1);
-      fin = new Date(ahora.getFullYear(), ahora.getMonth(), 0);
-    }
-
-    const iniStr = ini.toISOString().slice(0, 10);
-    const finStr = fin.toISOString().slice(0, 10);
+    const { fechaInicio: iniStr, fechaFin: finStr } = obtenerRangoPeriodoMerida(tipo);
     setFechaInicio(iniStr);
     setFechaFin(finStr);
     consultar(iniStr, finStr, modoFiltroEmpleado, empleadosSeleccionados);
@@ -231,7 +204,7 @@ export function ReportesVista({
             r.empleado.puesto || "—"
           }","${r.empleado.curp || "—"}","${r.empleado.rfc || "—"}","${r.empleado.nss || "—"}","${
             j.fecha
-          }","${diaSemana}","${ent}","${sc}","${rc}","${sal}","${j.horasOrdinarias.toFixed(2)}","${j.horasExtraDobles.toFixed(
+          }","${diaSemana}","${ent}","${sc}","${rc}","${sal}","${(j.horasEfectivas ?? j.horasOrdinarias).toFixed(2)}","${j.horasExtraDobles.toFixed(
             2
           )}","${j.horasExtraTriples.toFixed(2)}","${j.minutosRetardo}","${j.estadoJornada}","${metodoNombre}","${evidenciaTexto}"`
         );
@@ -265,8 +238,7 @@ export function ReportesVista({
   }
 
   function formatearHora(isoStr?: string | null) {
-    if (!isoStr) return "--:--";
-    return new Date(isoStr).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", hour12: true });
+    return formatearHoraMerida(isoStr);
   }
 
   return (
@@ -636,7 +608,7 @@ export function ReportesVista({
                             {formatearHora(j.salida?.fechaHora)}
                           </td>
                           <td className="p-2 border-r border-zinc-200 text-right font-bold text-blue-900">
-                            {j.horasOrdinarias}h
+                            {(j.horasEfectivas ?? j.horasOrdinarias)}h
                           </td>
                           <td className="p-2 border-r border-zinc-200 text-right font-semibold text-amber-800">
                             {j.horasExtraDobles > 0 ? `${j.horasExtraDobles}h` : "—"}
@@ -662,7 +634,7 @@ export function ReportesVista({
                         Totales Período:
                       </td>
                       <td className="p-2 text-right text-blue-950 font-mono">
-                        {item.resumen.horasOrdinariasTotales} hrs
+                        {item.resumen.horasEfectivasTotales ?? item.resumen.horasOrdinariasTotales} hrs
                       </td>
                       <td className="p-2 text-right text-amber-900 font-mono">
                         {item.resumen.horasExtraDoblesTotales} hrs

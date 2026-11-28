@@ -5,6 +5,7 @@ import { obtenerCatalogoEmpleados } from "@/features/empleados/actions";
 import { AsistenciasVista } from "@/features/asistencias/components/asistencias-vista";
 import { Card, CardContent } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
+import { obtenerRangoPeriodoMerida } from "@/lib/utils/fechas-laborales";
 
 function AsistenciasSkeleton() {
   return (
@@ -29,27 +30,12 @@ function AsistenciasSkeleton() {
 async function AsistenciasContenido() {
   await connection();
 
-  const ahora = new Date();
-  const dia = ahora.getDate();
-  let inicio = new Date(ahora);
-  let fin = new Date(ahora);
-
-  // Quincena actual por defecto
-  if (dia <= 15) {
-    inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-    fin = new Date(ahora.getFullYear(), ahora.getMonth(), 15);
-  } else {
-    inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 16);
-    fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-  }
-
-  const iniStr = inicio.toISOString().slice(0, 10);
-  const finStr = fin.toISOString().slice(0, 10);
+  const { fechaInicio, fechaFin } = obtenerRangoPeriodoMerida("quincena_actual");
 
   const [asistenciasRes, empleadosRes] = await Promise.all([
     obtenerAsistenciasPeriodo({
-      fechaInicio: iniStr,
-      fechaFin: finStr,
+      fechaInicio,
+      fechaFin,
     }),
     obtenerCatalogoEmpleados(),
   ]);
@@ -59,8 +45,8 @@ async function AsistenciasContenido() {
       jornadasIniciales={asistenciasRes.jornadas}
       resumenInicial={asistenciasRes.resumen}
       empleados={empleadosRes.empleados}
-      fechaInicioDefault={iniStr}
-      fechaFinDefault={finStr}
+      fechaInicioDefault={fechaInicio}
+      fechaFinDefault={fechaFin}
     />
   );
 }

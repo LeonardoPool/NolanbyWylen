@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { notify } from "@/lib/feedback/toast";
+import { ZONA_HORARIA_MERIDA, formatearHoraMerida } from "@/lib/utils/fechas-laborales";
 import {
   autenticarEmpleado,
   registrarMarcajeOnline,
@@ -306,6 +307,7 @@ export function PortalEmpleado() {
       const ahora = new Date();
       setHoraActual(
         ahora.toLocaleTimeString("es-MX", {
+          timeZone: ZONA_HORARIA_MERIDA,
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
@@ -314,6 +316,7 @@ export function PortalEmpleado() {
       );
       setFechaActual(
         ahora.toLocaleDateString("es-MX", {
+          timeZone: ZONA_HORARIA_MERIDA,
           weekday: "long",
           year: "numeric",
           month: "long",
@@ -1053,11 +1056,7 @@ export function PortalEmpleado() {
             ) : (
               <div className="space-y-2">
                 {asistenciasHoy.map((a) => {
-                  const hora = new Date(a.fecha_hora).toLocaleTimeString("es-MX", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: true,
-                  });
+                  const hora = formatearHoraMerida(a.fecha_hora);
                   return (
                     <div
                       key={a.id}

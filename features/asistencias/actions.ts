@@ -8,6 +8,7 @@ import type { Database, Json } from "@/types/database.types";
 import {
   procesarJornadaDiaria,
   consolidarPeriodoLFT,
+  convertirHoraAMinutos,
   type EventoAsistenciaSimple,
   type JornadaDiariaCalculada,
   type ResumenSemanalLFT,
@@ -15,7 +16,11 @@ import {
 import {
   obtenerFechaHoyMerida,
   sumarDiasAFecha,
+  convertirFechaHoraMeridaAUtc,
+  compararFechasCalendario,
+  obtenerMinutosDelDiaMerida,
 } from "@/lib/utils/fechas-laborales";
+import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 
 export type { ResumenSemanalLFT };
 
@@ -86,6 +91,7 @@ export async function obtenerAsistenciasPeriodo(filtros: {
         success: false,
         jornadas: [],
         resumen: {
+          horasEfectivasTotales: 0,
           horasOrdinariasTotales: 0,
           horasExtraDoblesTotales: 0,
           horasExtraTriplesTotales: 0,
@@ -144,10 +150,13 @@ export async function obtenerAsistenciasPeriodo(filtros: {
       });
     }
 
+    // Consultar configuración dinámica del horario laboral del taller
+    const horarioConfig = await obtenerHorarioLaboralConfig();
+
     // Procesar jornadas diarias con cálculo LFT
     const jornadasSinConsolidar: JornadaEmpleadoCompleta[] = [];
     agrupado.forEach(({ empleado, fechaStr, eventos }) => {
-      const jornadaCalculada = procesarJornadaDiaria(eventos, fechaStr);
+      const jornadaCalculada = procesarJornadaDiaria(eventos, fechaStr, horarioConfig);
       jornadasSinConsolidar.push({
         ...jornadaCalculada,
         empleado,
@@ -172,6 +181,7 @@ export async function obtenerAsistenciasPeriodo(filtros: {
       success: false,
       jornadas: [],
       resumen: {
+        horasEfectivasTotales: 0,
         horasOrdinariasTotales: 0,
         horasExtraDoblesTotales: 0,
         horasExtraTriplesTotales: 0,
@@ -225,6 +235,29 @@ export async function registrarMarcajeManual(formData: FormData): Promise<{
     return { success: false, error: "Todos los campos de fecha, hora y tipo de evento son obligatorios." };
   }
 
+  // Validar formato estricto de fecha YYYY-MM-DD y hora HH:mm
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(hora)) {
+    return { success: false, error: "Formato de fecha u hora inválido (se espera YYYY-MM-DD y HH:mm en horario de Mérida)." };
+  }
+
+  // Validar que no sea fecha futura en America/Merida
+  const hoyMerida = obtenerFechaHoyMerida();
+  if (compararFechasCalendario(fecha, hoyMerida) > 0) {
+    return { success: false, error: "No es posible registrar marcajes con fechas futuras a la fecha actual de Mérida." };
+  }
+
+  // Si la fecha es el día de hoy, validar que la hora no sea posterior a la hora actual de Mérida
+  if (fecha === hoyMerida) {
+    const minutosMarcaje = convertirHoraAMinutos(hora);
+    const minutosActualesMerida = obtenerMinutosDelDiaMerida(new Date());
+    if (minutosMarcaje > minutosActualesMerida) {
+      return {
+        success: false,
+        error: "No es posible registrar un marcaje para una hora posterior a la hora actual en Mérida, Yucatán.",
+      };
+    }
+  }
+
   // Trazabilidad LFT: El motivo es estrictamente obligatorio
   if (!motivo_ajuste || motivo_ajuste.length < 5) {
     return {
@@ -233,7 +266,7 @@ export async function registrarMarcajeManual(formData: FormData): Promise<{
     };
   }
 
-  const fechaHoraStr = `${fecha}T${hora}:00.000Z`;
+  const fechaHoraStr = convertirFechaHoraMeridaAUtc(fecha, hora);
   const adminClient = createAdminClient();
 
   try {

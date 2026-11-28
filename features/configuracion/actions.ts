@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -520,6 +521,204 @@ export async function actualizarHorarioLaboralConfig(
     return {
       success: false,
       error: err instanceof Error ? err.message : "Error al guardar horario laboral.",
+    };
+  }
+}
+
+const ARCHIVO_PASSWORD_ADICIONAL = "credencial-adicional-admin.json";
+
+export interface EstadoPasswordAdicional {
+  configurada: boolean;
+  fechaActualizacion?: string;
+  email?: string;
+}
+
+/**
+ * Consulta el estado de la contraseña adicional del administrador.
+ */
+export async function obtenerEstadoPasswordAdicional(): Promise<EstadoPasswordAdicional> {
+  try {
+    const adminClient = createAdminClient();
+    const { data, error } = await adminClient.storage
+      .from(BUCKET_CONFIG)
+      .download(ARCHIVO_PASSWORD_ADICIONAL);
+
+    if (error || !data) {
+      return { configurada: false };
+    }
+
+    const text = await data.text();
+    const parsed = JSON.parse(text);
+
+    if (parsed && parsed.activo && parsed.hash && parsed.salt) {
+      return {
+        configurada: true,
+        fechaActualizacion: parsed.creadoEl,
+        email: parsed.email,
+      };
+    }
+
+    return { configurada: false };
+  } catch {
+    return { configurada: false };
+  }
+}
+
+/**
+ * Guarda o actualiza una segunda contraseña para el administrador.
+ * En lugar de reemplazar la contraseña original de Supabase Auth,
+ * esta funciona de manera adicional y concurrente para el inicio de sesión.
+ */
+export async function guardarPasswordAdicional(
+  nuevaPassword: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return { success: false, error: "Sesión no válida o expirada." };
+    }
+
+    const { data: perfil } = await supabase
+      .from("perfiles")
+      .select("rol, activo, nombre, apellidos")
+      .eq("id", user.id)
+      .single();
+
+    if (!perfil?.activo || perfil.rol !== "ADMINISTRADOR") {
+      return {
+        success: false,
+        error: "Solo un usuario con rol ADMINISTRADOR puede configurar contraseñas adicionales.",
+      };
+    }
+
+    if (!nuevaPassword || nuevaPassword.length < 6) {
+      return {
+        success: false,
+        error: "La contraseña adicional debe contener al menos 6 caracteres.",
+      };
+    }
+
+    const salt = crypto.randomBytes(16).toString("hex");
+    const hash = crypto.scryptSync(nuevaPassword, salt, 64).toString("hex");
+
+    const adminClient = createAdminClient();
+    await adminClient.storage.createBucket(BUCKET_CONFIG, { public: false }).catch(() => {});
+
+    const ahora = new Date().toISOString();
+    const payload = JSON.stringify({
+      email: user.email,
+      userId: user.id,
+      hash,
+      salt,
+      activo: true,
+      creadoEl: ahora,
+      actualizadoPor: `${perfil.nombre} ${perfil.apellidos}`.trim(),
+    });
+
+    const { error: uploadError } = await adminClient.storage
+      .from(BUCKET_CONFIG)
+      .upload(ARCHIVO_PASSWORD_ADICIONAL, payload, {
+        contentType: "application/json",
+        upsert: true,
+      });
+
+    if (uploadError) {
+      return {
+        success: false,
+        error: `No se pudo guardar la contraseña adicional: ${uploadError.message}`,
+      };
+    }
+
+    // Auditoría inmutable
+    await adminClient.from("registros_auditoria").insert({
+      perfil_id: user.id,
+      accion: "REGISTRO_PASSWORD_ADICIONAL_ADMIN",
+      tabla_afectada: "configuracion_sistema",
+      registro_afectado_id: null,
+      valores_previos: null,
+      valores_nuevos: {
+        accion: "CREACION_O_ACTUALIZACION_PASSWORD_ADICIONAL",
+        email: user.email,
+        fecha: ahora,
+      } as unknown as Json,
+    });
+
+    revalidatePath("/configuracion");
+
+    return {
+      success: true,
+      message:
+        "Contraseña adicional configurada exitosamente. Ahora puedes iniciar sesión con tu contraseña habitual o con esta nueva contraseña adicional.",
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error inesperado al guardar la contraseña adicional.",
+    };
+  }
+}
+
+/**
+ * Elimina la contraseña adicional dejando activa únicamente la contraseña principal.
+ */
+export async function eliminarPasswordAdicional(): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return { success: false, error: "Sesión no válida o expirada." };
+    }
+
+    const { data: perfil } = await supabase
+      .from("perfiles")
+      .select("rol, activo")
+      .eq("id", user.id)
+      .single();
+
+    if (!perfil?.activo || perfil.rol !== "ADMINISTRADOR") {
+      return {
+        success: false,
+        error: "Solo un administrador puede gestionar contraseñas.",
+      };
+    }
+
+    const adminClient = createAdminClient();
+    await adminClient.storage.from(BUCKET_CONFIG).remove([ARCHIVO_PASSWORD_ADICIONAL]);
+
+    await adminClient.from("registros_auditoria").insert({
+      perfil_id: user.id,
+      accion: "ELIMINACION_PASSWORD_ADICIONAL_ADMIN",
+      tabla_afectada: "configuracion_sistema",
+      registro_afectado_id: null,
+      valores_previos: null,
+      valores_nuevos: {
+        accion: "ELIMINACION_PASSWORD_ADICIONAL",
+        email: user.email,
+        fecha: new Date().toISOString(),
+      } as unknown as Json,
+    });
+
+    revalidatePath("/configuracion");
+
+    return {
+      success: true,
+      message: "Contraseña adicional eliminada. Se mantiene únicamente tu contraseña original.",
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al eliminar la contraseña adicional.",
     };
   }
 }

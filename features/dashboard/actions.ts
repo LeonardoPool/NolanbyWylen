@@ -9,7 +9,7 @@ import {
   type EventoAsistenciaSimple,
   type HorarioLaboralConfig,
 } from "@/lib/lft/calculo-horas";
-import { obtenerFechaHoyMerida } from "@/lib/utils/fechas-laborales";
+import { obtenerFechaHoyMerida, sumarDiasAFecha } from "@/lib/utils/fechas-laborales";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 
 export interface MetricasDashboard {
@@ -76,13 +76,8 @@ export async function obtenerMetricasDashboard(): Promise<{
   const adminClient = createAdminClient();
 
   try {
-    const ahora = new Date();
-    const hoyStr = ahora.toISOString().slice(0, 10);
-
-    // Calcular fecha de hace 6 días (para la semana completa de 7 días)
-    const hace7Dias = new Date(ahora);
-    hace7Dias.setDate(ahora.getDate() - 6);
-    const hace7DiasStr = hace7Dias.toISOString().slice(0, 10);
+    const hoyStr = obtenerFechaHoyMerida();
+    const hace7DiasStr = sumarDiasAFecha(hoyStr, -6);
 
     // 1. Obtener empleados activos
     const { data: empleados, error: empError } = await adminClient
@@ -139,7 +134,7 @@ export async function obtenerMetricasDashboard(): Promise<{
           puesto
         )
       `)
-      .gte("fecha_hora", `${hace7DiasStr}T00:00:00.000Z`)
+      .gte("fecha_hora", `${hace7DiasStr}T06:00:00.000Z`)
       .order("fecha_hora", { ascending: false });
 
     if (asisError) throw asisError;
@@ -148,8 +143,8 @@ export async function obtenerMetricasDashboard(): Promise<{
     // 4.5. Obtener configuración dinámica del horario laboral del taller
     const horarioConfig = await obtenerHorarioLaboralConfig();
 
-    // Separar asistencias de hoy vs semana
-    const asistenciasHoy = todasAsistencias.filter((a) => a.fecha_hora.startsWith(hoyStr));
+    // Separar asistencias de hoy vs semana conforme a America/Merida
+    const asistenciasHoy = todasAsistencias.filter((a) => obtenerFechaHoyMerida(a.fecha_hora) === hoyStr);
 
     // Agrupar eventos de hoy por empleado
     const ultimoEventoPorEmpleado = new Map<string, any>();
@@ -260,13 +255,12 @@ export async function obtenerMetricasDashboard(): Promise<{
     const tendenciaSemanal: MetricasDashboard["tendenciaSemanal"] = [];
 
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(ahora);
-      d.setDate(ahora.getDate() - i);
-      const fStr = d.toISOString().slice(0, 10);
-      const diaNumSemana = d.getDay(); // 0 = Dom, 6 = Sáb
+      const fStr = sumarDiasAFecha(hoyStr, -i);
+      const [y, m, d] = fStr.split("-").map(Number);
+      const diaNumSemana = new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay(); // 0 = Dom, 6 = Sáb
       const diaNom = diasSemanaNombres[diaNumSemana];
 
-      const asisDia = todasAsistencias.filter((a) => a.fecha_hora.startsWith(fStr));
+      const asisDia = todasAsistencias.filter((a) => obtenerFechaHoyMerida(a.fecha_hora) === fStr);
 
       // Agrupar eventos por empleado en este día
       const eventosPorEmpDia = new Map<string, EventoAsistenciaSimple[]>();

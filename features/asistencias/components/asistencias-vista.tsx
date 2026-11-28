@@ -32,6 +32,12 @@ import {
   type ResumenSemanalLFT,
 } from "../actions";
 import type { EmpleadoRow } from "@/features/empleados/actions";
+import {
+  obtenerFechaHoyMerida,
+  obtenerHoraMerida,
+  formatearHoraMerida,
+  obtenerRangoPeriodoMerida,
+} from "@/lib/utils/fechas-laborales";
 
 interface AsistenciasVistaProps {
   jornadasIniciales: JornadaEmpleadoCompleta[];
@@ -64,42 +70,25 @@ export function AsistenciasVista({
   const [modalManual, setModalManual] = useState(false);
   const [isPendingManual, startManualTransition] = useTransition();
   const [manualEmpId, setManualEmpId] = useState(empleados[0]?.id || "");
-  const [manualFecha, setManualFecha] = useState(new Date().toISOString().slice(0, 10));
-  const [manualHora, setManualHora] = useState("09:00");
+  const [manualFecha, setManualFecha] = useState(obtenerFechaHoyMerida());
+  const [manualHora, setManualHora] = useState(obtenerHoraMerida());
   const [manualTipo, setManualTipo] = useState<"ENTRADA" | "INICIO_DESCANSO" | "FIN_DESCANSO" | "SALIDA">("ENTRADA");
   const [manualMotivo, setManualMotivo] = useState("");
 
-  // Modal Foto / Selfie Preview
-  const [fotoModalUrl, setFotoModalUrl] = useState<string | null>(null);
+  // Modal de Evidencias de Jornada Completa
+  const [jornadaEvidenciasModal, setJornadaEvidenciasModal] = useState<JornadaEmpleadoCompleta | null>(null);
+  const [fotoAmpliadaUrl, setFotoAmpliadaUrl] = useState<string | null>(null);
 
-  // Aplicar filtros de fecha rápidos
+  // Aplicar filtros de fecha rápidos anclados a America/Merida
   function aplicarRangoRapido(tipo: "hoy" | "semana" | "quincena" | "mes") {
     setFiltroRapido(tipo);
-    const ahora = new Date();
-    let inicio = new Date(ahora);
-    let fin = new Date(ahora);
-
-    if (tipo === "hoy") {
-      // inicio = fin = hoy
-    } else if (tipo === "semana") {
-      const diaSemana = ahora.getDay() || 7; // Lunes = 1
-      inicio.setDate(ahora.getDate() - diaSemana + 1);
-    } else if (tipo === "quincena") {
-      const dia = ahora.getDate();
-      if (dia <= 15) {
-        inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth(), 15);
-      } else {
-        inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 16);
-        fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-      }
-    } else if (tipo === "mes") {
-      inicio = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
-      fin = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0);
-    }
-
-    const iniStr = inicio.toISOString().slice(0, 10);
-    const finStr = fin.toISOString().slice(0, 10);
+    const mapeo = {
+      hoy: "hoy" as const,
+      semana: "semana_actual" as const,
+      quincena: "quincena_actual" as const,
+      mes: "mes_actual" as const,
+    };
+    const { fechaInicio: iniStr, fechaFin: finStr } = obtenerRangoPeriodoMerida(mapeo[tipo]);
     setFechaInicio(iniStr);
     setFechaFin(finStr);
     ejecutarConsulta(iniStr, finStr, empleadoSeleccionado);
@@ -163,9 +152,7 @@ export function AsistenciasVista({
   });
 
   function formatearHora(isoStr?: string | null) {
-    if (!isoStr) return "--:--";
-    const d = new Date(isoStr);
-    return d.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", hour12: true });
+    return formatearHoraMerida(isoStr);
   }
 
   function renderBadgeMetodo(ev: any) {
@@ -220,7 +207,11 @@ export function AsistenciasVista({
         <div className="flex items-center gap-2">
           <Button
             size="sm"
-            onClick={() => setModalManual(true)}
+            onClick={() => {
+              setManualFecha(obtenerFechaHoyMerida());
+              setManualHora(obtenerHoraMerida());
+              setModalManual(true);
+            }}
             className="rounded-xl text-xs bg-zinc-900 text-white hover:bg-zinc-800 shadow-sm"
           >
             <Plus className="h-3.5 w-3.5 mr-1" strokeWidth={2} />
@@ -238,21 +229,27 @@ export function AsistenciasVista({
         </Card>
 
         <Card className="rounded-2xl border-zinc-200 bg-white shadow-2xs p-3">
-          <p className="text-[11px] font-medium text-zinc-500">Horas Ordinarias</p>
-          <p className="text-xl font-bold text-blue-950 mt-1">{resumen.horasOrdinariasTotales} hrs</p>
-          <p className="text-[10px] text-zinc-400 mt-0.5">Base 100% (LFT Art. 61)</p>
+          <p className="text-[11px] font-medium text-zinc-500">Horas Efectivas</p>
+          <p className="text-xl font-bold text-blue-950 mt-1">
+            {resumen.horasEfectivasTotales ?? resumen.horasOrdinariasTotales} hrs
+          </p>
+          <p className="text-[10px] text-zinc-400 mt-0.5">
+            Tiempo real trabajado
+          </p>
         </Card>
 
         <Card className="rounded-2xl border-zinc-200 bg-white shadow-2xs p-3">
-          <p className="text-[11px] font-medium text-amber-700">Horas Extras Dobles</p>
-          <p className="text-xl font-bold text-amber-900 mt-1">{resumen.horasExtraDoblesTotales} hrs</p>
-          <p className="text-[10px] text-amber-600 mt-0.5">Pago al 200% (Tope 9h/sem)</p>
+          <p className="text-[11px] font-medium text-amber-700">Horas Extras Realizadas</p>
+          <p className="text-xl font-bold text-amber-900 mt-1">
+            {resumen.horasExtraTotales ?? (resumen.horasExtraDoblesTotales + resumen.horasExtraTriplesTotales).toFixed(1)} hrs
+          </p>
+          <p className="text-[10px] text-amber-600 mt-0.5">Tiempo posterior a horario</p>
         </Card>
 
         <Card className="rounded-2xl border-zinc-200 bg-white shadow-2xs p-3">
-          <p className="text-[11px] font-medium text-rose-700">Horas Extras Triples</p>
-          <p className="text-xl font-bold text-rose-900 mt-1">{resumen.horasExtraTriplesTotales} hrs</p>
-          <p className="text-[10px] text-rose-600 mt-0.5">Pago al 300% (Excedentes)</p>
+          <p className="text-[11px] font-medium text-zinc-600">Horas Ordinarias</p>
+          <p className="text-xl font-bold text-zinc-900 mt-1">{resumen.horasOrdinariasTotales} hrs</p>
+          <p className="text-[10px] text-zinc-400 mt-0.5">Jornada base estipulada</p>
         </Card>
 
         <Card className="rounded-2xl border-zinc-200 bg-white shadow-2xs p-3">
@@ -414,10 +411,9 @@ export function AsistenciasVista({
                     <th className="py-2.5 px-3">3. Regreso Comida</th>
                     <th className="py-2.5 px-3">4. Salida Final</th>
                     <th className="py-2.5 px-3 text-right">Efectivas</th>
-                    <th className="py-2.5 px-3 text-right">Ext. Dobles</th>
-                    <th className="py-2.5 px-3 text-right">Ext. Triples</th>
+                    <th className="py-2.5 px-3 text-right">Horas Extras</th>
                     <th className="py-2.5 px-3 text-center">Estado</th>
-                    <th className="py-2.5 px-3 text-center">Evidencia</th>
+                    <th className="py-2.5 px-3 text-center">Evidencias</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -480,17 +476,14 @@ export function AsistenciasVista({
 
                       {/* Horas Efectivas */}
                       <td className="py-3 px-3 text-right font-bold text-blue-950">
-                        {j.horasOrdinarias}h
+                        {j.horasEfectivas ?? j.horasOrdinarias}h
                       </td>
 
-                      {/* Horas Dobles */}
+                      {/* Horas Extras Realizadas */}
                       <td className="py-3 px-3 text-right font-semibold text-amber-800">
-                        {j.horasExtraDobles > 0 ? `+${j.horasExtraDobles}h` : "—"}
-                      </td>
-
-                      {/* Horas Triples */}
-                      <td className="py-3 px-3 text-right font-semibold text-rose-800">
-                        {j.horasExtraTriples > 0 ? `+${j.horasExtraTriples}h` : "—"}
+                        {(j.horasExtra ?? (j.horasExtraDobles + j.horasExtraTriples)) > 0
+                          ? `+${j.horasExtra ?? (j.horasExtraDobles + j.horasExtraTriples)}h`
+                          : "—"}
                       </td>
 
                       {/* Estado */}
@@ -515,22 +508,18 @@ export function AsistenciasVista({
                         )}
                       </td>
 
-                      {/* Evidencia Fotográfica */}
+                      {/* Evidencias de Jornada */}
                       <td className="py-3 px-3 text-center">
-                        {j.entrada?.fotoUrl || j.salida?.fotoUrl ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setFotoModalUrl(j.entrada?.fotoUrl || j.salida?.fotoUrl || null)}
-                            className="h-6 px-2 text-[10px] rounded-lg text-blue-700 border-blue-200 hover:bg-blue-50"
-                          >
-                            <Camera className="h-3 w-3 mr-1" />
-                            Ver foto
-                          </Button>
-                        ) : (
-                          <span className="text-zinc-300 text-[10px]">—</span>
-                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setJornadaEvidenciasModal(j)}
+                          className="h-6 px-2.5 text-[10px] rounded-lg text-blue-700 border-blue-200 hover:bg-blue-50 font-medium inline-flex items-center gap-1 shadow-2xs cursor-pointer"
+                        >
+                          <Camera className="h-3 w-3" />
+                          Evidencias
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -657,42 +646,238 @@ export function AsistenciasVista({
         </div>
       )}
 
-      {/* Modal Preview Foto / Selfie */}
-      {fotoModalUrl && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xs w-full p-5 shadow-2xl text-center space-y-3 border border-zinc-200 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between">
+      {/* Modal Consulta de Evidencias de Jornada Completa */}
+      {jornadaEvidenciasModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-zinc-200 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
+            {/* Header del Modal */}
+            <div className="flex items-start justify-between border-b border-zinc-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-zinc-900 flex items-center gap-1.5">
+                    <Camera className="h-4 w-4 text-blue-600" />
+                    Dossier de Evidencias de Jornada
+                  </h3>
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] font-semibold ${
+                      jornadaEvidenciasModal.estadoJornada === "COMPLETA"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : jornadaEvidenciasModal.estadoJornada === "EN_CURSO"
+                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        : "bg-amber-50 text-amber-700 border-amber-200"
+                    }`}
+                  >
+                    {jornadaEvidenciasModal.estadoJornada === "COMPLETA"
+                      ? "Completa"
+                      : jornadaEvidenciasModal.estadoJornada === "EN_CURSO"
+                      ? "En curso"
+                      : "Incompleta"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-zinc-600 mt-1 font-medium">
+                  {jornadaEvidenciasModal.empleado.nombre} {jornadaEvidenciasModal.empleado.apellidos}{" "}
+                  <span className="text-zinc-400 font-normal">
+                    ({jornadaEvidenciasModal.empleado.numero_empleado} • {jornadaEvidenciasModal.empleado.puesto})
+                  </span>
+                </p>
+                <div className="flex items-center gap-2 text-[11px] text-zinc-500 mt-0.5">
+                  <span className="font-semibold text-zinc-700">Fecha: {jornadaEvidenciasModal.fecha}</span>
+                  <span>•</span>
+                  <span>Efectivas: <strong className="text-zinc-800">{jornadaEvidenciasModal.horasEfectivas ?? jornadaEvidenciasModal.horasOrdinarias}h</strong></span>
+                  {(jornadaEvidenciasModal.horasExtra ?? (jornadaEvidenciasModal.horasExtraDobles + jornadaEvidenciasModal.horasExtraTriples)) > 0 && (
+                    <>
+                      <span>•</span>
+                      <span className="text-amber-700 font-semibold">
+                        Horas Extras: +{jornadaEvidenciasModal.horasExtra ?? (jornadaEvidenciasModal.horasExtraDobles + jornadaEvidenciasModal.horasExtraTriples)}h
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setJornadaEvidenciasModal(null)}
+                className="text-zinc-400 hover:text-zinc-700 p-1 rounded-lg hover:bg-zinc-100 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Grid con los 4 Eventos de la Jornada */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {[
+                {
+                  num: "1",
+                  titulo: "Entrada a Jornada",
+                  evento: jornadaEvidenciasModal.entrada,
+                  esRetardo: jornadaEvidenciasModal.esRetardo,
+                  minRetardo: jornadaEvidenciasModal.minutosRetardo,
+                },
+                {
+                  num: "2",
+                  titulo: "Salida a Comida",
+                  evento: jornadaEvidenciasModal.inicioDescanso,
+                },
+                {
+                  num: "3",
+                  titulo: "Regreso de Comida",
+                  evento: jornadaEvidenciasModal.finDescanso,
+                },
+                {
+                  num: "4",
+                  titulo: "Salida Final",
+                  evento: jornadaEvidenciasModal.salida,
+                },
+              ].map((item) => {
+                const ev = item.evento;
+                return (
+                  <div
+                    key={item.num}
+                    className={`rounded-2xl p-3.5 border transition-all ${
+                      ev
+                        ? "bg-zinc-50/60 border-zinc-200"
+                        : "bg-zinc-50/20 border-dashed border-zinc-200 text-zinc-400"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-zinc-800 flex items-center gap-1.5">
+                        <span className="h-4 w-4 rounded-full bg-zinc-900 text-white text-[10px] flex items-center justify-center font-bold">
+                          {item.num}
+                        </span>
+                        {item.titulo}
+                      </span>
+                      {ev && renderBadgeMetodo(ev)}
+                    </div>
+
+                    {ev ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-zinc-900">
+                            {formatearHora(ev.fechaHora)}
+                          </span>
+                          {item.esRetardo && (
+                            <span className="text-[10px] text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200 font-semibold">
+                              Retardo: +{item.minRetardo} min
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Foto / Selfie si existe */}
+                        {ev.fotoUrl ? (
+                          <div className="space-y-1.5">
+                            <div
+                              onClick={() => setFotoAmpliadaUrl(ev.fotoUrl || null)}
+                              className="relative group cursor-pointer w-full h-36 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-900/5 flex items-center justify-center shadow-2xs hover:border-blue-400 transition-all"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={ev.fotoUrl}
+                                alt={`Evidencia de ${item.titulo}`}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                              />
+                              <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1 text-white text-xs font-medium">
+                                <Eye className="h-4 w-4" />
+                                Ampliar
+                              </div>
+                            </div>
+                            <p className="text-[10px] text-zinc-400 text-center">
+                              Selfie tomada en el momento del marcaje
+                            </p>
+                          </div>
+                        ) : ev.metodoRegistro === "DISPOSITIVO" ? (
+                          <div className="h-28 rounded-xl border border-dashed border-emerald-200 bg-emerald-50/50 flex flex-col items-center justify-center text-center p-3">
+                            <Cpu className="h-6 w-6 text-emerald-600 mb-1" />
+                            <p className="text-[11px] font-semibold text-emerald-800">Marcaje Biométrico</p>
+                            <p className="text-[10px] text-emerald-600">Huella digital validada en checador físico</p>
+                          </div>
+                        ) : ev.metodoRegistro === "MANUAL" ? (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-2.5 text-[11px] space-y-1">
+                            <div className="flex items-center gap-1 font-semibold text-amber-900">
+                              <Edit3 className="h-3 w-3 text-amber-600" />
+                              Ajuste Manual Auditado
+                            </div>
+                            <p className="text-amber-800 italic text-[10px]">
+                              &ldquo;{ev.motivoAjuste || "Sin motivo registrado"}&rdquo;
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="h-24 rounded-xl border border-dashed border-zinc-200 bg-white flex flex-col items-center justify-center text-center p-2 text-zinc-400">
+                            <Camera className="h-5 w-5 mb-1 text-zinc-300" />
+                            <p className="text-[10px]">Sin fotografía capturada</p>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="h-24 rounded-xl border border-dashed border-zinc-200 flex flex-col items-center justify-center text-center p-2">
+                        <Clock className="h-5 w-5 mb-1 text-zinc-300" />
+                        <p className="text-[11px] font-medium text-zinc-400">Sin registro</p>
+                        <p className="text-[9px] text-zinc-300">Pendiente o no realizada</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-zinc-100">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setJornadaEvidenciasModal(null)}
+                className="rounded-xl text-xs px-4"
+              >
+                Cerrar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox / Modal Foto Ampliada */}
+      {fotoAmpliadaUrl && (
+        <div
+          onClick={() => setFotoAmpliadaUrl(null)}
+          className="fixed inset-0 z-60 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 cursor-pointer"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-sm w-full p-4 shadow-2xl text-center space-y-3 border border-zinc-200 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-center justify-between pb-1 border-b border-zinc-100">
               <span className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
                 <Camera className="h-4 w-4 text-blue-600" />
-                Evidencia Fotográfica
+                Fotografía de Marcaje
               </span>
               <button
                 type="button"
-                onClick={() => setFotoModalUrl(null)}
-                className="text-zinc-400 hover:text-zinc-700"
+                onClick={() => setFotoAmpliadaUrl(null)}
+                className="text-zinc-400 hover:text-zinc-700 p-1"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="relative w-48 h-48 mx-auto rounded-full overflow-hidden border-4 border-blue-600 shadow-md">
+            <div className="relative w-full aspect-square rounded-2xl overflow-hidden border border-zinc-200 bg-black shadow-inner">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={fotoModalUrl}
-                alt="Selfie de asistencia"
-                className="w-full h-full object-cover"
+                src={fotoAmpliadaUrl}
+                alt="Selfie de asistencia ampliada"
+                className="w-full h-full object-contain"
               />
             </div>
 
             <p className="text-[10px] text-zinc-500">
-              Capturada en el dispositivo móvil durante el checado para garantizar identidad inequívoca.
+              Fotografía capturada en vivo durante la validación del evento.
             </p>
 
             <Button
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setFotoModalUrl(null)}
+              onClick={() => setFotoAmpliadaUrl(null)}
               className="w-full rounded-xl text-xs"
             >
               Cerrar

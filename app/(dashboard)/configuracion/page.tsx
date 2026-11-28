@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import {
   obtenerConfiguracionTaller,
   obtenerHorarioLaboralConfig,
+  obtenerEstadoPasswordAdicional,
 } from "@/features/configuracion/actions";
 import { obtenerCatalogoEmpleados } from "@/features/empleados/actions";
 import { obtenerPermisosExtraordinarios } from "@/features/permisos-viaje/actions";
@@ -19,11 +20,18 @@ export const metadata: Metadata = {
 
 async function ConfiguracionContenido() {
   await connection();
-  const [{ configuracion, esAdmin }, { empleados }, { permisos }, horario] = await Promise.all([
+  const [
+    { configuracion, esAdmin },
+    { empleados },
+    { permisos },
+    horario,
+    estadoPasswordAdicional,
+  ] = await Promise.all([
     obtenerConfiguracionTaller(),
     obtenerCatalogoEmpleados(),
     obtenerPermisosExtraordinarios(),
     obtenerHorarioLaboralConfig(),
+    obtenerEstadoPasswordAdicional(),
   ]);
 
   return (
@@ -32,6 +40,7 @@ async function ConfiguracionContenido() {
       empleados={empleados}
       permisosIniciales={permisos}
       horarioInicial={horario}
+      estadoPasswordAdicionalInicial={estadoPasswordAdicional}
       esAdmin={esAdmin}
     />
   );

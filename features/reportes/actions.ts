@@ -9,9 +9,9 @@ import {
   type JornadaDiariaCalculada,
   type ResumenSemanalLFT,
 } from "@/lib/lft/calculo-horas";
-import { obtenerConfiguracionTaller } from "@/features/configuracion/actions";
+import { obtenerConfiguracionTaller, obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 import { generarLibroExcelAsistencias, type MarcajeDetalladoExcel, type ModificacionAuditoriaExcel } from "./services/generador-excel";
-import { obtenerFechaHoyMerida } from "@/lib/utils/fechas-laborales";
+import { obtenerFechaHoyMerida, sumarDiasAFecha } from "@/lib/utils/fechas-laborales";
 
 export interface ReporteEmpleadoLFT {
   empleado: {
@@ -39,6 +39,7 @@ export interface RespuestaReporteInspeccion {
   reportesEmpleados: ReporteEmpleadoLFT[];
   totalesGenerales: {
     totalDias: number;
+    totalEfectivas?: number;
     totalOrdinarias: number;
     totalDobles: number;
     totalTriples: number;
@@ -89,8 +90,8 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       .from("asistencias")
       .select("*")
       .in("empleado_id", empIds)
-      .gte("fecha_hora", `${fechaInicio}T00:00:00.000Z`)
-      .lte("fecha_hora", `${fechaFin}T23:59:59.999Z`)
+      .gte("fecha_hora", `${fechaInicio}T06:00:00.000Z`)
+      .lte("fecha_hora", `${sumarDiasAFecha(fechaFin, 1)}T05:59:59.999Z`)
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {
@@ -130,11 +131,13 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
     }
 
     let totDias = 0;
+    let totEfec = 0;
     let totOrd = 0;
     let totDob = 0;
     let totTri = 0;
     let totRet = 0;
 
+    const horarioConfig = await obtenerHorarioLaboralConfig();
     const reportesEmpleados: ReporteEmpleadoLFT[] = [];
 
     for (const emp of empleados) {
@@ -142,13 +145,14 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       const jornadasSinConsolidar: JornadaDiariaCalculada[] = [];
 
       mapaDias.forEach((eventos, fechaDia) => {
-        const j = procesarJornadaDiaria(eventos, fechaDia);
+        const j = procesarJornadaDiaria(eventos, fechaDia, horarioConfig);
         jornadasSinConsolidar.push(j);
       });
 
       const { jornadasAjustadas, resumen } = consolidarPeriodoLFT(jornadasSinConsolidar);
 
       totDias += resumen.diasLaborados;
+      totEfec += resumen.horasEfectivasTotales || 0;
       totOrd += resumen.horasOrdinariasTotales;
       totDob += resumen.horasExtraDoblesTotales;
       totTri += resumen.horasExtraTriplesTotales;
@@ -183,6 +187,7 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       reportesEmpleados,
       totalesGenerales: {
         totalDias: totDias,
+        totalEfectivas: parseFloat(totEfec.toFixed(2)),
         totalOrdinarias: parseFloat(totOrd.toFixed(2)),
         totalDobles: parseFloat(totDob.toFixed(2)),
         totalTriples: parseFloat(totTri.toFixed(2)),
@@ -196,7 +201,7 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       fechaInicio,
       fechaFin,
       reportesEmpleados: [],
-      totalesGenerales: { totalDias: 0, totalOrdinarias: 0, totalDobles: 0, totalTriples: 0, totalRetardos: 0 },
+      totalesGenerales: { totalDias: 0, totalEfectivas: 0, totalOrdinarias: 0, totalDobles: 0, totalTriples: 0, totalRetardos: 0 },
       error: err instanceof Error ? err.message : "Error al generar reporte.",
     };
   }
@@ -250,8 +255,8 @@ export async function generarExcelReporteAsistencias(filtros: {
       .from("asistencias")
       .select("*")
       .in("empleado_id", empIds)
-      .gte("fecha_hora", `${fechaInicio}T00:00:00.000Z`)
-      .lte("fecha_hora", `${fechaFin}T23:59:59.999Z`)
+      .gte("fecha_hora", `${fechaInicio}T06:00:00.000Z`)
+      .lte("fecha_hora", `${sumarDiasAFecha(fechaFin, 1)}T05:59:59.999Z`)
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {
