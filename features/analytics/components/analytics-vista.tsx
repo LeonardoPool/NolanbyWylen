@@ -37,6 +37,7 @@ import {
   obtenerDiasSegundoHorario,
   obtenerDiasDescanso,
 } from "@/lib/lft/calculo-horas";
+import { formatearHorasDecimales } from "@/lib/utils/fechas-laborales";
 
 interface AnalyticsVistaProps {
   metricasIniciales: MetricasDashboard;
@@ -312,7 +313,7 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
             <Clock className="h-4 w-4 text-blue-500" strokeWidth={1.5} />
           </div>
           <div className="text-2xl font-black text-zinc-900 tracking-tight mt-1">
-            {metricas.metricasHorasHoy.horasOrdinariasHoy} h
+            {formatearHorasDecimales(metricas.metricasHorasHoy.horasOrdinariasHoy)}
           </div>
           <p className="text-[11px] text-zinc-400 mt-0.5">Jornada ordinaria acumulada</p>
         </Card>
@@ -324,7 +325,7 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
             <Sparkles className="h-4 w-4 text-amber-600" strokeWidth={1.5} />
           </div>
           <div className="text-2xl font-black text-amber-700 tracking-tight mt-1">
-            {metricas.metricasHorasHoy.horasExtraHoy} h
+            {formatearHorasDecimales(metricas.metricasHorasHoy.horasExtraHoy)}
           </div>
           <p className="text-[11px] text-zinc-400 mt-0.5">Cómputo con regla de &ge; 15 min</p>
         </Card>

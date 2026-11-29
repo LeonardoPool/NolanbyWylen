@@ -49,6 +49,7 @@ import {
   type DiaCalendarioInfo,
   type EventoMarcajeDetalle,
 } from "../actions";
+import { formatearHorasDecimales } from "@/lib/utils/fechas-laborales";
 
 interface DashboardJornadaVistaProps {
   datosIniciales: DatosRegistroJornadaDashboard;
@@ -1337,7 +1338,7 @@ export function DashboardJornadaVista({ datosIniciales }: DashboardJornadaVistaP
                                       </span>
                                       {dia.horasExtras > 0 && (
                                         <span className="text-[8px] bg-emerald-300 text-zinc-950 px-1 py-0.5 rounded font-black shrink-0">
-                                          +{dia.horasExtras}h ext
+                                          +{formatearHorasDecimales(dia.horasExtras)} ext
                                         </span>
                                       )}
                                     </div>

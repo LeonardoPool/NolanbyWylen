@@ -9,7 +9,11 @@ import {
   type EventoAsistenciaSimple,
   type HorarioLaboralConfig,
 } from "@/lib/lft/calculo-horas";
-import { obtenerFechaHoyMerida, sumarDiasAFecha } from "@/lib/utils/fechas-laborales";
+import {
+  obtenerFechaHoyMerida,
+  sumarDiasAFecha,
+  formatearHorasDecimales,
+} from "@/lib/utils/fechas-laborales";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 
 export interface MetricasDashboard {
@@ -794,11 +798,11 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
       mesNumero: mes,
       anio,
       diasTrabajados: diasTrabajadosContador,
-      horasTrabajadasTotalStr: `${hrsTotales} h ${minsTotales > 0 ? `${minsTotales} m` : ""}`.trim(),
+      horasTrabajadasTotalStr: `${hrsTotales} h ${minsTotales > 0 ? `${minsTotales} min` : "0 min"}`.trim(),
       totalHorasDecimal: parseFloat((minutosTotalesMes / 60).toFixed(2)),
       totalRetardos: totalRetardosMes,
       totalFaltas: totalFaltasMes,
-      totalHorasExtraStr: `${totalHorasExtrasMes} h`,
+      totalHorasExtraStr: formatearHorasDecimales(totalHorasExtrasMes),
       totalMinutosRetardo: totalMinutosRetardoMes,
       porcentajePuntualidad,
     };

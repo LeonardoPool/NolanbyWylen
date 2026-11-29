@@ -290,4 +290,115 @@ export function obtenerRangoPeriodoMerida(
   return { fechaInicio: hoyStr, fechaFin: hoyStr };
 }
 
+/**
+ * Opciones para formatear horas decimales.
+ */
+export interface FormatoHorasDecimalesOptions {
+  /** Si es true, añade el signo '+' cuando el valor es positivo (> 0). */
+  mostrarSignoPositivo?: boolean;
+  /** Valor retornado si el valor es nulo, indefinido o NaN (por defecto "—" o "0 h 00 min"). */
+  valorVacio?: string;
+  /** Formatear minutos con 2 dígitos (ej: "05 min" vs "5 min"). Por defecto false: "5 h 13 min". */
+  padMinutos?: boolean;
+}
+
+/**
+ * Convierte un número decimal de horas (ej: 5.22, 6.3, 9.6, 10.5, 0.08)
+ * a formato legible "HH h MM min" o "+HH h MM min".
+ *
+ * Reglas de conversión:
+ * - Horas: parte entera del valor absoluto.
+ * - Minutos: parte decimal multiplicada por 60 y redondeada al entero más cercano.
+ * - Manejo de desborde de 60 minutos: traslada el excedente a horas.
+ * - Soporta números negativos, nulos, indefinidos o 0.
+ *
+ * Ejemplos:
+ * 5.22 -> "5 h 13 min"
+ * 6.3  -> "6 h 18 min"
+ * 9.6  -> "9 h 36 min"
+ * 10.5 -> "10 h 30 min"
+ * 3.6  -> "3 h 36 min"
+ * 0.15 -> "0 h 09 min" (si padMinutos) o "0 h 9 min"
+ * 0.08 -> "0 h 05 min" (si padMinutos) o "0 h 5 min"
+ */
+export function formatearHorasDecimales(
+  horasDecimales: number | null | undefined,
+  opciones: FormatoHorasDecimalesOptions = {}
+): string {
+  const {
+    mostrarSignoPositivo = false,
+    valorVacio = "—",
+    padMinutos = false,
+  } = opciones;
+
+  if (horasDecimales === null || horasDecimales === undefined || Number.isNaN(horasDecimales)) {
+    return valorVacio;
+  }
+
+  const esNegativo = horasDecimales < 0;
+  const valorAbsoluto = Math.abs(horasDecimales);
+
+  let horasEnteras = Math.floor(valorAbsoluto);
+  const fraccionDecimal = valorAbsoluto - horasEnteras;
+  let minutos = Math.round(fraccionDecimal * 60);
+
+  // Manejo de desborde si el redondeo produce 60 minutos
+  if (minutos >= 60) {
+    horasEnteras += 1;
+    minutos -= 60;
+  }
+
+  const minutosStr = padMinutos ? String(minutos).padStart(2, "0") : String(minutos);
+  const textoBase = `${horasEnteras} h ${minutosStr} min`;
+
+  if (esNegativo) {
+    return `-${textoBase}`;
+  }
+
+  if (mostrarSignoPositivo && horasDecimales > 0) {
+    return `+${textoBase}`;
+  }
+
+  return textoBase;
+}
+
+/**
+ * Convierte una cantidad de minutos enteros a formato "HH h MM min" o "+HH h MM min".
+ * Proporciona máxima precisión para acumulados sin sufrir desvíos por redondeo intermedio.
+ */
+export function formatearMinutosAHoras(
+  minutosTotales: number | null | undefined,
+  opciones: FormatoHorasDecimalesOptions = {}
+): string {
+  const {
+    mostrarSignoPositivo = false,
+    valorVacio = "—",
+    padMinutos = false,
+  } = opciones;
+
+  if (minutosTotales === null || minutosTotales === undefined || Number.isNaN(minutosTotales)) {
+    return valorVacio;
+  }
+
+  const esNegativo = minutosTotales < 0;
+  const valorAbsoluto = Math.abs(Math.round(minutosTotales));
+  const horasEnteras = Math.floor(valorAbsoluto / 60);
+  const minutos = valorAbsoluto % 60;
+
+  const minutosStr = padMinutos ? String(minutos).padStart(2, "0") : String(minutos);
+  const textoBase = `${horasEnteras} h ${minutosStr} min`;
+
+  if (esNegativo) {
+    return `-${textoBase}`;
+  }
+
+  if (mostrarSignoPositivo && minutosTotales > 0) {
+    return `+${textoBase}`;
+  }
+
+  return textoBase;
+}
+
+
+
 

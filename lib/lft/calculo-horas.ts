@@ -39,6 +39,14 @@ export interface ResumenSemanalLFT {
   horasExtraTriplesTotales: number;
   totalRetardos: number;
   diasLaborados: number;
+  // Campos en minutos enteros para precisión matemática sin pérdida por redondeo previo
+  minutosEfectivosTotales?: number;
+  minutosOrdinariosTotales?: number;
+  minutosExtraTotales?: number;
+  minutosRetardoTotales?: number;
+  totalIncompletas?: number;
+  totalInasistencias?: number;
+  empleadosConRetardo?: number;
 }
 
 export interface HorarioLaboralConfig {
@@ -408,6 +416,11 @@ export function consolidarPeriodoLFT(
   let totalTriples = 0;
   let totalRetardos = 0;
   let diasLaborados = 0;
+  let minutosEfectivosTotales = 0;
+  let minutosOrdinariosTotales = 0;
+  let minutosExtraTotales = 0;
+  let minutosRetardoTotales = 0;
+  let totalIncompletas = 0;
 
   const jornadasAjustadas = jornadas.map((j) => {
     if (j.estadoJornada === "SIN_REGISTROS") return j;
@@ -415,7 +428,16 @@ export function consolidarPeriodoLFT(
     diasLaborados += 1;
     totalEfectivas += j.horasEfectivas || 0;
     totalOrdinarias += j.horasOrdinarias;
-    if (j.esRetardo) totalRetardos += 1;
+    minutosEfectivosTotales += j.minutosTrabajadosEfectivos || 0;
+
+    if (j.estadoJornada === "INCOMPLETA") {
+      totalIncompletas += 1;
+    }
+
+    if (j.esRetardo) {
+      totalRetardos += 1;
+      minutosRetardoTotales += j.minutosRetardo || 0;
+    }
 
     let doblesFinal = j.horasExtraDobles;
     let triplesFinal = j.horasExtraTriples;
@@ -435,6 +457,10 @@ export function consolidarPeriodoLFT(
     totalTriples += triplesFinal;
 
     const totalExtrasDia = parseFloat((doblesFinal + triplesFinal).toFixed(2));
+    const minutosExtrasDia = Math.round(totalExtrasDia * 60);
+    minutosExtraTotales += minutosExtrasDia;
+    const minutosOrdDia = Math.max(0, (j.minutosTrabajadosEfectivos || 0) - minutosExtrasDia);
+    minutosOrdinariosTotales += minutosOrdDia;
 
     return {
       ...j,
@@ -454,6 +480,11 @@ export function consolidarPeriodoLFT(
       horasExtraTriplesTotales: parseFloat(totalTriples.toFixed(2)),
       totalRetardos,
       diasLaborados,
+      minutosEfectivosTotales,
+      minutosOrdinariosTotales,
+      minutosExtraTotales,
+      minutosRetardoTotales,
+      totalIncompletas,
     },
   };
 }

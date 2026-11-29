@@ -30,6 +30,7 @@ import type { EmpleadoRow } from "@/features/empleados/actions";
 import {
   obtenerRangoPeriodoMerida,
   formatearHoraMerida,
+  formatearHorasDecimales,
 } from "@/lib/utils/fechas-laborales";
 
 interface ReportesVistaProps {
@@ -483,15 +484,21 @@ export function ReportesVista({
         </Card>
         <Card className="rounded-2xl border-zinc-200 p-3 shadow-2xs">
           <p className="text-[11px] text-blue-700 font-medium">Horas Ordinarias</p>
-          <p className="text-xl font-bold text-blue-950 mt-1">{reporte.totalesGenerales.totalOrdinarias}h</p>
+          <p className="text-xl font-bold text-blue-950 mt-1">
+            {formatearHorasDecimales(reporte.totalesGenerales.totalOrdinarias)}
+          </p>
         </Card>
         <Card className="rounded-2xl border-zinc-200 p-3 shadow-2xs">
           <p className="text-[11px] text-amber-700 font-medium">Horas Extras Dobles</p>
-          <p className="text-xl font-bold text-amber-900 mt-1">{reporte.totalesGenerales.totalDobles}h</p>
+          <p className="text-xl font-bold text-amber-900 mt-1">
+            {formatearHorasDecimales(reporte.totalesGenerales.totalDobles)}
+          </p>
         </Card>
         <Card className="rounded-2xl border-zinc-200 p-3 shadow-2xs">
           <p className="text-[11px] text-rose-700 font-medium">Horas Extras Triples</p>
-          <p className="text-xl font-bold text-rose-900 mt-1">{reporte.totalesGenerales.totalTriples}h</p>
+          <p className="text-xl font-bold text-rose-900 mt-1">
+            {formatearHorasDecimales(reporte.totalesGenerales.totalTriples)}
+          </p>
         </Card>
         <Card className="rounded-2xl border-zinc-200 p-3 shadow-2xs">
           <p className="text-[11px] text-zinc-500 font-medium">Retardos en Período</p>
@@ -607,14 +614,14 @@ export function ReportesVista({
                           <td className="p-2 border-r border-zinc-200 font-semibold text-zinc-800">
                             {formatearHora(j.salida?.fechaHora)}
                           </td>
-                          <td className="p-2 border-r border-zinc-200 text-right font-bold text-blue-900">
-                            {(j.horasEfectivas ?? j.horasOrdinarias)}h
+                          <td className="p-2 border-r border-zinc-200 text-right font-bold text-blue-900 whitespace-nowrap">
+                            {formatearHorasDecimales(j.horasEfectivas ?? j.horasOrdinarias)}
                           </td>
-                          <td className="p-2 border-r border-zinc-200 text-right font-semibold text-amber-800">
-                            {j.horasExtraDobles > 0 ? `${j.horasExtraDobles}h` : "—"}
+                          <td className="p-2 border-r border-zinc-200 text-right font-semibold text-amber-800 whitespace-nowrap">
+                            {formatearHorasDecimales(j.horasExtraDobles, { valorVacio: "—" })}
                           </td>
-                          <td className="p-2 border-r border-zinc-200 text-right font-semibold text-rose-800">
-                            {j.horasExtraTriples > 0 ? `${j.horasExtraTriples}h` : "—"}
+                          <td className="p-2 border-r border-zinc-200 text-right font-semibold text-rose-800 whitespace-nowrap">
+                            {formatearHorasDecimales(j.horasExtraTriples, { valorVacio: "—" })}
                           </td>
                           <td className="p-2 font-sans text-[10px] text-zinc-600">
                             {j.entrada?.metodoRegistro === "WEB"
@@ -633,14 +640,14 @@ export function ReportesVista({
                       <td colSpan={5} className="p-2 text-right uppercase text-zinc-600">
                         Totales Período:
                       </td>
-                      <td className="p-2 text-right text-blue-950 font-mono">
-                        {item.resumen.horasEfectivasTotales ?? item.resumen.horasOrdinariasTotales} hrs
+                      <td className="p-2 text-right text-blue-950 font-mono whitespace-nowrap">
+                        {formatearHorasDecimales(item.resumen.horasEfectivasTotales ?? item.resumen.horasOrdinariasTotales)}
                       </td>
-                      <td className="p-2 text-right text-amber-900 font-mono">
-                        {item.resumen.horasExtraDoblesTotales} hrs
+                      <td className="p-2 text-right text-amber-900 font-mono whitespace-nowrap">
+                        {formatearHorasDecimales(item.resumen.horasExtraDoblesTotales)}
                       </td>
-                      <td className="p-2 text-right text-rose-900 font-mono">
-                        {item.resumen.horasExtraTriplesTotales} hrs
+                      <td className="p-2 text-right text-rose-900 font-mono whitespace-nowrap">
+                        {formatearHorasDecimales(item.resumen.horasExtraTriplesTotales)}
                       </td>
                       <td className="p-2 text-zinc-500 font-normal text-[10px]">
                         {item.resumen.diasLaborados} días ({item.resumen.totalRetardos} retardos)

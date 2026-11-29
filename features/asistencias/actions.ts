@@ -9,6 +9,7 @@ import {
   procesarJornadaDiaria,
   consolidarPeriodoLFT,
   convertirHoraAMinutos,
+  evaluarConfiguracionPorDiaSemana,
   type EventoAsistenciaSimple,
   type JornadaDiariaCalculada,
   type ResumenSemanalLFT,
@@ -165,6 +166,88 @@ export async function obtenerAsistenciasPeriodo(filtros: {
 
     // Consolidar horas extras dobles/triples respetando el tope de 9h semanales
     const { jornadasAjustadas, resumen } = consolidarPeriodoLFT(jornadasSinConsolidar);
+
+    // Contabilizar empleados únicos involucrados en retardos
+    const idsConRetardo = new Set<string>();
+    jornadasAjustadas.forEach((j) => {
+      const jComp = j as JornadaEmpleadoCompleta;
+      if (jComp.esRetardo && jComp.empleado?.id) {
+        idsConRetardo.add(jComp.empleado.id);
+      }
+    });
+    resumen.empleadosConRetardo = idsConRetardo.size;
+
+    // Calcular inasistencias reales:
+    // Días laborables programados pasados (<= hoy) donde un empleado activo NO registró asistencia
+    // y tampoco tiene vacaciones, permiso o incapacidad autorizada.
+    const hoyStr = obtenerFechaHoyMerida();
+    const fechaLimiteInasistencia = fechaFin < hoyStr ? fechaFin : hoyStr;
+
+    // Obtener catálogo de empleados activos para el cálculo de inasistencias
+    let empleadosParaInasistenciasQuery = adminClient
+      .from("empleados")
+      .select("id, nombre, apellidos, fecha_ingreso")
+      .eq("activo", true);
+
+    if (empleadoId && empleadoId !== "todos") {
+      empleadosParaInasistenciasQuery = empleadosParaInasistenciasQuery.eq("id", empleadoId);
+    }
+
+    const { data: empleadosActivos } = await empleadosParaInasistenciasQuery;
+
+    // Consultar incidencias aprobadas (vacaciones, permisos, incapacidades, faltas justificadas)
+    const { data: incidenciasAprobadas } = await adminClient
+      .from("incidencias_empleado")
+      .select("empleado_id, fecha_inicio, fecha_fin, tipo")
+      .eq("estado", "APROBADA")
+      .lte("fecha_inicio", fechaFin)
+      .gte("fecha_fin", fechaInicio);
+
+    const mapaIncidenciasEmpleadoDia = new Set<string>();
+    if (incidenciasAprobadas) {
+      for (const inc of incidenciasAprobadas) {
+        let cur = new Date(`${inc.fecha_inicio}T12:00:00.000Z`);
+        const finDate = new Date(`${inc.fecha_fin}T12:00:00.000Z`);
+        while (cur <= finDate) {
+          const dStr = cur.toISOString().slice(0, 10);
+          mapaIncidenciasEmpleadoDia.add(`${inc.empleado_id}_${dStr}`);
+          cur.setUTCDate(cur.getUTCDate() + 1);
+        }
+      }
+    }
+
+    let totalInasistencias = 0;
+    if (empleadosActivos && fechaInicio <= fechaLimiteInasistencia) {
+      // Iterar fechas desde fechaInicio hasta fechaLimiteInasistencia
+      let fCur = new Date(`${fechaInicio}T12:00:00.000Z`);
+      const fFin = new Date(`${fechaLimiteInasistencia}T12:00:00.000Z`);
+
+      while (fCur <= fFin) {
+        const fStr = fCur.toISOString().slice(0, 10);
+        const diaSem = fCur.getUTCDay();
+        const infoDia = evaluarConfiguracionPorDiaSemana(diaSem, horarioConfig);
+
+        // Solo cuenta si es día laboral programado (no descanso oficial)
+        if (!infoDia.esDescanso) {
+          for (const emp of empleadosActivos) {
+            // Verificar si el empleado ya había ingresado
+            if (emp.fecha_ingreso && emp.fecha_ingreso > fStr) {
+              continue;
+            }
+            const claveDia = `${emp.id}_${fStr}`;
+            const tieneMarcaje = agrupado.has(claveDia);
+            const tieneJustificacion = mapaIncidenciasEmpleadoDia.has(claveDia);
+
+            if (!tieneMarcaje && !tieneJustificacion) {
+              totalInasistencias += 1;
+            }
+          }
+        }
+        fCur.setUTCDate(fCur.getUTCDate() + 1);
+      }
+    }
+
+    resumen.totalInasistencias = totalInasistencias;
 
     // Ordenar de más reciente a más antiguo
     const jornadasFinales = (jornadasAjustadas as JornadaEmpleadoCompleta[]).sort(
