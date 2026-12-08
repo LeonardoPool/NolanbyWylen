@@ -17,7 +17,6 @@ export type TipoIncidencia = z.infer<typeof TipoIncidenciaEnum>;
 
 export const IncidenciaFormSchema = z
   .object({
-    empleadoId: z.string().uuid({ message: "Identificador de empleado no válido" }),
     tipo: TipoIncidenciaEnum,
     fechaInicio: z
       .string()

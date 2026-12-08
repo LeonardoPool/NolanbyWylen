@@ -35,14 +35,16 @@ import { notify } from "@/lib/feedback/toast";
 import { ZONA_HORARIA_MERIDA, formatearHoraMerida } from "@/lib/utils/fechas-laborales";
 import {
   autenticarEmpleado,
+  cerrarSesionEmpleado,
   registrarMarcajeOnline,
   obtenerMarcajesDelDia,
   registrarIncidencia,
   obtenerIncidenciasEmpleado,
   enrolarFaceIdInicial,
   obtenerFaltasDetectadasEmpleado,
+  type ContextoSesionEmpleado,
+  type EmpleadoSesionPublica,
   type FaltaDetectada,
-  type EmpleadoRow,
   type ConfiguracionTallerRow,
   type AsistenciaRow,
   type IncidenciaRow,
@@ -54,32 +56,37 @@ import {
   verificarPruebaDeVida,
 } from "@/lib/biometria/face-id-engine";
 
-export function PortalEmpleado() {
-  // Sesión persistida del empleado
-  const [empleado, setEmpleado] = useState<EmpleadoRow | null>(null);
-  const [configuracion, setConfiguracion] = useState<ConfiguracionTallerRow | null>(null);
-  const [permisosViaje, setPermisosViaje] = useState<UbicacionExtraordinariaRow[]>([]);
-  const [tieneBiometriaFacial, setTieneBiometriaFacial] = useState(false);
+interface PortalEmpleadoProps {
+  initialSession?: ContextoSesionEmpleado | null;
+  initialSessionError?: string | null;
+}
+
+export function PortalEmpleado({
+  initialSession = null,
+  initialSessionError = null,
+}: PortalEmpleadoProps) {
+  // Sesión del empleado hidratada exclusivamente desde la cookie HttpOnly validada en servidor
+  const [empleado, setEmpleado] = useState<EmpleadoSesionPublica | null>(
+    initialSession?.empleado ?? null
+  );
+  const [configuracion, setConfiguracion] = useState<ConfiguracionTallerRow | null>(
+    initialSession?.configuracion ?? null
+  );
+  const [permisosViaje, setPermisosViaje] = useState<UbicacionExtraordinariaRow[]>(
+    initialSession?.permisosViaje ?? []
+  );
+  const [tieneBiometriaFacial, setTieneBiometriaFacial] = useState(
+    Boolean(initialSession?.tieneBiometriaFacial)
+  );
   const [modalEnrolamientoFacial, setModalEnrolamientoFacial] = useState(false);
   const [enrolandoFaceId, setEnrolandoFaceId] = useState(false);
 
-  // Recuperar sesión persistente de forma segura al montar el componente
+  // Limpiar cualquier residuo legado de localStorage sin utilizarlo como fuente de identidad
   useEffect(() => {
     try {
-      const guardado = localStorage.getItem("nolan_empleado_session");
-      if (guardado) {
-        const parsed = JSON.parse(guardado);
-        if (parsed.empleado?.id) {
-          setEmpleado(parsed.empleado);
-          if (parsed.configuracion) setConfiguracion(parsed.configuracion);
-          if (Array.isArray(parsed.permisosViaje)) setPermisosViaje(parsed.permisosViaje);
-          if (typeof parsed.tieneBiometriaFacial === "boolean") {
-            setTieneBiometriaFacial(parsed.tieneBiometriaFacial);
-          }
-        }
-      }
+      localStorage.removeItem("nolan_empleado_session");
     } catch {
-      // Continuar silenciosamente si localStorage no está disponible
+      // Continuar silenciosamente si storage no está disponible
     }
   }, []);
 
@@ -87,7 +94,7 @@ export function PortalEmpleado() {
   const [identificador, setIdentificador] = useState("");
   const [pin, setPin] = useState("");
   const [isLoggingIn, startLoginTransition] = useTransition();
-  const [errorLogin, setErrorLogin] = useState<string | null>(null);
+  const [errorLogin, setErrorLogin] = useState<string | null>(initialSessionError);
 
   // Estado del reloj en tiempo real
   const [horaActual, setHoraActual] = useState<string>("");
@@ -147,9 +154,14 @@ export function PortalEmpleado() {
   useEffect(() => {
     if (empleado && modalIncidencia && tipoIncidencia === "FALTA_JUSTIFICADA") {
       setCargandoFaltas(true);
-      obtenerFaltasDetectadasEmpleado(empleado.id)
-        .then((faltas) => {
-          setFaltasDetectadas(faltas);
+      obtenerFaltasDetectadasEmpleado()
+        .then((res) => {
+          if (res.unauthorized) {
+            setEmpleado(null);
+            setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+            return;
+          }
+          setFaltasDetectadas(res.faltas);
         })
         .finally(() => setCargandoFaltas(false));
     }
@@ -415,8 +427,22 @@ export function PortalEmpleado() {
   // Al autenticar al empleado, cargar sus datos y posición
   useEffect(() => {
     if (empleado) {
-      obtenerMarcajesDelDia(empleado.id).then(setAsistenciasHoy);
-      obtenerIncidenciasEmpleado(empleado.id).then(setIncidencias);
+      obtenerMarcajesDelDia().then((res) => {
+        if (res.unauthorized) {
+          setEmpleado(null);
+          setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+          return;
+        }
+        setAsistenciasHoy(res.marcajes);
+      });
+      obtenerIncidenciasEmpleado().then((res) => {
+        if (res.unauthorized) {
+          setEmpleado(null);
+          setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+          return;
+        }
+        setIncidencias(res.incidencias);
+      });
       obtenerPosicionGps();
     }
   }, [empleado, obtenerPosicionGps]);
@@ -441,21 +467,6 @@ export function PortalEmpleado() {
       const tieneBio = Boolean(res.tieneBiometriaFacial);
       setTieneBiometriaFacial(tieneBio);
 
-      // Persistir sesión de manera segura para evitar que recargas o diálogos de permisos expulsen al empleado
-      try {
-        localStorage.setItem(
-          "nolan_empleado_session",
-          JSON.stringify({
-            empleado: res.empleado,
-            configuracion: res.configuracion,
-            permisosViaje: res.permisosViaje || [],
-            tieneBiometriaFacial: tieneBio,
-          })
-        );
-      } catch {
-        // Continuar si storage está deshabilitado
-      }
-
       if (!tieneBio) {
         notify.warning(
           "Face ID Requerido",
@@ -469,16 +480,23 @@ export function PortalEmpleado() {
     });
   }
 
-  // Cerrar sesión del empleado y limpiar caché local
-  function handleCerrarSesion() {
+  // Cerrar sesión del empleado eliminando la cookie HttpOnly en el servidor
+  async function handleCerrarSesion() {
+    try {
+      await cerrarSesionEmpleado();
+    } catch {
+      // Continuar limpieza local de UI aunque falle la red
+    }
     try {
       localStorage.removeItem("nolan_empleado_session");
     } catch {}
     setEmpleado(null);
     setConfiguracion(null);
     setPermisosViaje([]);
+    setTieneBiometriaFacial(false);
     setAsistenciasHoy([]);
     setIncidencias([]);
+    setFaltasDetectadas([]);
     setCoords(null);
     detenerCamara();
   }
@@ -524,26 +542,24 @@ export function PortalEmpleado() {
       }
 
       const res = await enrolarFaceIdInicial({
-        empleadoId: empleado.id,
         descriptor: resultado.descriptor,
         fotoBase64,
       });
 
       if (!res.success) {
+        if (res.unauthorized) {
+          detenerCamara();
+          setModalEnrolamientoFacial(false);
+          setEmpleado(null);
+          setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+          return;
+        }
         notify.error("Error al enrolar", res.error || "No se pudo guardar el modelo facial.");
         setEnrolandoFaceId(false);
         return;
       }
 
       setTieneBiometriaFacial(true);
-      try {
-        const guardado = localStorage.getItem("nolan_empleado_session");
-        if (guardado) {
-          const parsed = JSON.parse(guardado);
-          parsed.tieneBiometriaFacial = true;
-          localStorage.setItem("nolan_empleado_session", JSON.stringify(parsed));
-        }
-      } catch {}
       detenerCamara();
       setModalEnrolamientoFacial(false);
       notify.success(
@@ -661,7 +677,6 @@ export function PortalEmpleado() {
 
     startMarkingTransition(async () => {
       const res = await registrarMarcajeOnline({
-        empleadoId: empleado.id,
         tipoEvento,
         latitud: coords.lat,
         longitud: coords.lng,
@@ -671,6 +686,12 @@ export function PortalEmpleado() {
       });
 
       if (!res.success) {
+        if (res.unauthorized) {
+          setEmpleado(null);
+          setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+          notify.error("Sesión expirada", res.error || "Inicia sesión nuevamente.");
+          return;
+        }
         if (res.fraudeFacial) {
           notify.error(
             "Alerta de Seguridad Face ID",
@@ -689,8 +710,10 @@ export function PortalEmpleado() {
         res.esViaje ? "Marcaje en viaje registrado" : "Marcaje Registrado",
         res.message
       );
-      const marcajesActualizados = await obtenerMarcajesDelDia(empleado.id);
-      setAsistenciasHoy(marcajesActualizados);
+      const marcajesRes = await obtenerMarcajesDelDia();
+      if (marcajesRes.success) {
+        setAsistenciasHoy(marcajesRes.marcajes);
+      }
     });
   }
 
@@ -711,7 +734,6 @@ export function PortalEmpleado() {
 
     startIncidenciaTransition(async () => {
       const res = await registrarIncidencia({
-        empleadoId: empleado.id,
         tipo: tipoIncidencia,
         fechaInicio,
         fechaFin,
@@ -722,6 +744,13 @@ export function PortalEmpleado() {
       });
 
       if (!res.success) {
+        if (res.unauthorized) {
+          setModalIncidencia(false);
+          setEmpleado(null);
+          setErrorLogin(res.error || "Tu sesión ha expirado. Inicia sesión nuevamente.");
+          notify.error("Sesión expirada", res.error || "Inicia sesión nuevamente.");
+          return;
+        }
         notify.error("Error al enviar", res.error);
         return;
       }
@@ -736,8 +765,10 @@ export function PortalEmpleado() {
       setArchivoTamanoKb(null);
       setConsentimientoSalud(false);
 
-      const list = await obtenerIncidenciasEmpleado(empleado.id);
-      setIncidencias(list);
+      const listRes = await obtenerIncidenciasEmpleado();
+      if (listRes.success) {
+        setIncidencias(listRes.incidencias);
+      }
     });
   }
 

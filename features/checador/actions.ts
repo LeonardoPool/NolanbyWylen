@@ -1,8 +1,20 @@
 "use server";
 
-import crypto from "crypto";
+import crypto from "node:crypto";
+import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  establecerCookieSesionEmpleado,
+  limpiarCookieSesionEmpleado,
+  obtenerEmpleadoAutenticado,
+  sanitizarEmpleadoParaPortal,
+  type EmpleadoSesionPublica,
+} from "@/lib/checador/empleado-session";
+import {
+  guardarBiometriaFacialInterno,
+  obtenerBiometriaFacialInterno,
+} from "@/lib/biometria/biometria-storage";
 import {
   obtenerFechaHoyMerida,
   obtenerRangoDiaMeridaEnUtc,
@@ -18,14 +30,10 @@ import {
   compararDescriptoresFaciales,
   UMBRAL_SIMILITUD_MATCH,
 } from "@/lib/biometria/face-id-engine";
-import {
-  obtenerBiometriaFacialEmpleado,
-  guardarBiometriaFacialEmpleado,
-} from "@/features/empleados/actions";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 import type { Database, Json } from "@/types/database.types";
 
-export type EmpleadoRow = Database["public"]["Tables"]["empleados"]["Row"];
+export type { EmpleadoSesionPublica };
 export type ConfiguracionTallerRow = Database["public"]["Tables"]["configuracion_taller"]["Row"];
 export type IncidenciaRow = Database["public"]["Tables"]["incidencias_empleado"]["Row"];
 export type AsistenciaRow = Database["public"]["Tables"]["asistencias"]["Row"];
@@ -36,6 +44,25 @@ export type TipoEventoChecador =
   | "SALIDA"
   | "INICIO_DESCANSO"
   | "FIN_DESCANSO";
+
+export interface ContextoSesionEmpleado {
+  empleado: EmpleadoSesionPublica;
+  configuracion: ConfiguracionTallerRow;
+  permisosViaje: UbicacionExtraordinariaRow[];
+  tieneBiometriaFacial: boolean;
+}
+
+const CONFIG_TALLER_FALLBACK = (): ConfiguracionTallerRow => ({
+  id: "00000000-0000-0000-0000-000000000001",
+  nombre_taller: "Servicio Mecánico López",
+  direccion_taller: "Av. Principal del Taller",
+  checado_web_habilitado: true,
+  latitud: 19.432608,
+  longitud: -99.133209,
+  radio_tolerancia_metros: 150,
+  dia_descanso_semanal: 0,
+  fecha_actualizacion: new Date().toISOString(),
+});
 
 /**
  * Fórmula de Haversine para calcular distancia en metros entre dos coordenadas GPS.
@@ -61,24 +88,134 @@ export async function calcularDistanciaMetros(
 }
 
 /**
- * Obtiene la dirección IP del cliente desde los encabezados de la petición de forma segura.
+ * Compara PIN en tiempo constante usando digest SHA-256 para evitar fugas por longitud o tiempo.
+ */
+function compararPinSeguro(pinAlmacenado: string, pinCandidato: string): boolean {
+  const hashA = crypto.createHash("sha256").update(pinAlmacenado, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(pinCandidato, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Determina si el entorno corre detrás de un proxy confiable (Vercel o habilitación
+ * explícita por entorno controlado) antes de confiar en encabezados de IP.
+ */
+function esEntornoProxyConfiable(): boolean {
+  return (
+    process.env.VERCEL === "1" ||
+    process.env.ADMS_TRUST_PROXY_HEADERS === "true"
+  );
+}
+
+/**
+ * Obtiene la dirección IP cliente confiando únicamente en encabezados de proxy confiable.
  */
 async function obtenerIpCliente(): Promise<string> {
   try {
+    if (!esEntornoProxyConfiable()) {
+      return "127.0.0.1";
+    }
     const h = await headers();
-    return (
-      h.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      h.get("x-real-ip")?.trim() ||
-      "127.0.0.1"
-    );
+    if (process.env.VERCEL === "1") {
+      const vercelIp = h.get("x-vercel-forwarded-for")?.trim();
+      if (vercelIp) {
+        const last = vercelIp.split(",").map((s) => s.trim()).filter(Boolean).at(-1);
+        if (last) return last;
+      }
+    }
+    const realIp = h.get("x-real-ip")?.trim();
+    if (realIp && !realIp.includes(",")) {
+      return realIp;
+    }
+    const forwarded = h.get("x-forwarded-for");
+    if (forwarded) {
+      const last = forwarded.split(",").map((s) => s.trim()).filter(Boolean).at(-1);
+      if (last) return last;
+    }
+    return "127.0.0.1";
   } catch {
     return "127.0.0.1";
   }
 }
 
+async function cargarConfiguracionYPermisosEmpleado(
+  empleadoId: string
+): Promise<{
+  configuracion: ConfiguracionTallerRow;
+  permisosViaje: UbicacionExtraordinariaRow[];
+  tieneBiometriaFacial: boolean;
+}> {
+  const adminClient = createAdminClient();
+
+  const { data: config } = await adminClient
+    .from("configuracion_taller")
+    .select("*")
+    .limit(1)
+    .maybeSingle();
+
+  const configuracion = config ?? CONFIG_TALLER_FALLBACK();
+
+  const hoyStr = obtenerFechaHoyMerida();
+  const { data: permisos } = await adminClient
+    .from("ubicaciones_extraordinarias")
+    .select("*")
+    .eq("empleado_id", empleadoId)
+    .eq("activo", true)
+    .lte("fecha_inicio", hoyStr)
+    .gte("fecha_fin", hoyStr);
+
+  const biometria = await obtenerBiometriaFacialInterno(empleadoId);
+
+  return {
+    configuracion,
+    permisosViaje: permisos ?? [],
+    tieneBiometriaFacial: Boolean(biometria.enrolado),
+  };
+}
+
+/**
+ * Recupera la sesión activa del empleado desde la cookie HttpOnly firmada del servidor.
+ * No lee ni confía en almacenamiento del navegador (localStorage).
+ */
+export async function obtenerSesionEmpleadoActual(): Promise<
+  | ({ authenticated: true } & ContextoSesionEmpleado)
+  | { authenticated: false; error?: string }
+> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return {
+      authenticated: false,
+      error: sesion.code === "NO_SESSION" ? undefined : sesion.error,
+    };
+  }
+
+  const contexto = await cargarConfiguracionYPermisosEmpleado(sesion.empleado.id);
+  if (!contexto.configuracion.checado_web_habilitado) {
+    return {
+      authenticated: false,
+      error: "El checado online se encuentra temporalmente deshabilitado por la administración.",
+    };
+  }
+
+  return {
+    authenticated: true,
+    empleado: sesion.empleado,
+    ...contexto,
+  };
+}
+
+/**
+ * Cierra la sesión del empleado eliminando de manera segura la cookie HttpOnly del servidor.
+ */
+export async function cerrarSesionEmpleado(): Promise<{ success: boolean }> {
+  await limpiarCookieSesionEmpleado();
+  return { success: true };
+}
+
 /**
  * Autentica al empleado con su CURP o Correo + PIN de 4 dígitos.
- * Incluye mitigación contra fuerza bruta en base de datos (límite de 5 intentos fallidos en 15 min).
+ * Genera una cookie de sesión HttpOnly firmada con HMAC-SHA256 en el servidor y
+ * devuelve únicamente los datos públicos mínimos necesarios para el portal.
  */
 export async function autenticarEmpleado(
   identificador: string,
@@ -86,7 +223,7 @@ export async function autenticarEmpleado(
 ): Promise<{
   success: boolean;
   error?: string;
-  empleado?: EmpleadoRow;
+  empleado?: EmpleadoSesionPublica;
   configuracion?: ConfiguracionTallerRow;
   permisosViaje?: UbicacionExtraordinariaRow[];
   tieneBiometriaFacial?: boolean;
@@ -120,15 +257,15 @@ export async function autenticarEmpleado(
       if (intentosFallidosPrevios >= 5) {
         return {
           success: false,
-          error: "Demasiados intentos fallidos. Tu acceso ha sido bloqueado temporalmente por 15 minutos para proteger tu cuenta.",
+          error:
+            "Demasiados intentos fallidos. Tu acceso ha sido bloqueado temporalmente por 15 minutos para proteger tu cuenta.",
         };
       }
     }
   } catch {
-    // Tolerante si la migración aún está en proceso de ejecución
+    // Tolerante si la tabla aún no está disponible
   }
 
-  // 2. Función auxiliar interna para registrar intento fallido
   const registrarFallo = async () => {
     try {
       await adminClient.from("intentos_acceso_pin").insert({
@@ -141,24 +278,14 @@ export async function autenticarEmpleado(
     }
   };
 
-  // 3. Verificar configuración del taller
+  // 2. Verificar configuración del taller
   const { data: config } = await adminClient
     .from("configuracion_taller")
     .select("*")
     .limit(1)
     .maybeSingle();
 
-  const configTaller: ConfiguracionTallerRow = config ?? {
-    id: "00000000-0000-0000-0000-000000000001",
-    nombre_taller: "Servicio Mecánico López",
-    direccion_taller: "Av. Principal del Taller",
-    checado_web_habilitado: true,
-    latitud: 19.432608,
-    longitud: -99.133209,
-    radio_tolerancia_metros: 150,
-    dia_descanso_semanal: 0,
-    fecha_actualizacion: new Date().toISOString(),
-  };
+  const configTaller: ConfiguracionTallerRow = config ?? CONFIG_TALLER_FALLBACK();
 
   if (!configTaller.checado_web_habilitado) {
     return {
@@ -167,9 +294,11 @@ export async function autenticarEmpleado(
     };
   }
 
-  // 4. Buscar al empleado por CURP o Correo
+  // 3. Buscar al empleado por CURP o Correo (seleccionando solo columnas necesarias)
   const esCorreo = idLimpio.includes("@");
-  let query = adminClient.from("empleados").select("*");
+  let query = adminClient
+    .from("empleados")
+    .select("id, nombre, apellidos, puesto, activo, permite_checado_web, pin");
 
   if (esCorreo) {
     query = query.ilike("correo", idLimpio);
@@ -213,7 +342,7 @@ export async function autenticarEmpleado(
     };
   }
 
-  if (emp.pin !== pinLimpio) {
+  if (!compararPinSeguro(emp.pin, pinLimpio)) {
     await registrarFallo();
     const restantes = Math.max(0, 5 - intentosFallidosPrevios - 1);
     return {
@@ -224,7 +353,18 @@ export async function autenticarEmpleado(
     };
   }
 
-  // 5. Autenticación exitosa: registrar intento exitoso
+  // 4. Emitir cookie de sesión HttpOnly firmada con HMAC-SHA256 en el servidor
+  try {
+    await establecerCookieSesionEmpleado(emp.id);
+  } catch {
+    return {
+      success: false,
+      error:
+        "No se pudo iniciar la sesión segura en el servidor. Contacta a administración.",
+    };
+  }
+
+  // 5. Registrar intento exitoso
   try {
     await adminClient.from("intentos_acceso_pin").insert({
       identificador: idNormalizado,
@@ -235,46 +375,44 @@ export async function autenticarEmpleado(
     // Tolerante
   }
 
-  // 6. Consultar permisos extraordinarios de viaje activos hoy en America/Merida
-  const hoyStr = obtenerFechaHoyMerida();
-  const { data: permisos } = await adminClient
-    .from("ubicaciones_extraordinarias")
-    .select("*")
-    .eq("empleado_id", emp.id)
-    .eq("activo", true)
-    .lte("fecha_inicio", hoyStr)
-    .gte("fecha_fin", hoyStr);
+  // 6. Consultar permisos de viaje activos hoy y estado biométrico Face ID
+  const contexto = await cargarConfiguracionYPermisosEmpleado(emp.id);
 
-  // 7. Validar si la cuenta ya tiene registrado el modelo biométrico Face ID
-  const biometria = await obtenerBiometriaFacialEmpleado(emp.id);
-
+  // 7. Devolver únicamente datos públicos mínimos (jamás PIN, CURP, RFC, NSS, correo o teléfono)
   return {
     success: true,
-    empleado: emp,
-    configuracion: configTaller,
-    permisosViaje: permisos ?? [],
-    tieneBiometriaFacial: Boolean(biometria.enrolado),
+    empleado: sanitizarEmpleadoParaPortal(emp),
+    configuracion: contexto.configuracion,
+    permisosViaje: contexto.permisosViaje,
+    tieneBiometriaFacial: contexto.tieneBiometriaFacial,
   };
 }
 
 /**
- * Enrola por primera vez el modelo de reconocimiento facial Face ID de un empleado existente.
+ * Enrola por primera vez el modelo de reconocimiento facial Face ID del empleado autenticado.
+ * Obtiene la identidad exclusivamente de la sesión validada en el servidor e impide sobrescribir
+ * modelos faciales ya enrolados.
  */
 export async function enrolarFaceIdInicial(params: {
-  empleadoId: string;
   descriptor: number[];
   fotoBase64: string;
-}): Promise<{ success: boolean; message?: string; error?: string }> {
-  const { empleadoId, descriptor, fotoBase64 } = params;
-
-  if (!empleadoId) {
-    return { success: false, error: "Identificador de empleado no válido." };
+}): Promise<{ success: boolean; message?: string; error?: string; unauthorized?: boolean }> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return { success: false, unauthorized: true, error: sesion.error };
   }
 
-  if (!descriptor || descriptor.length !== 128) {
+  const { descriptor, fotoBase64 } = params;
+
+  if (
+    !Array.isArray(descriptor) ||
+    descriptor.length !== 128 ||
+    !descriptor.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
     return {
       success: false,
-      error: "No se pudo extraer el vector biométrico facial de 128 dimensiones. Asegúrate de enfocar bien tu rostro con buena luz.",
+      error:
+        "No se pudo extraer el vector biométrico facial de 128 dimensiones. Asegúrate de enfocar bien tu rostro con buena luz.",
     };
   }
 
@@ -285,29 +423,34 @@ export async function enrolarFaceIdInicial(params: {
     };
   }
 
-  const res = await guardarBiometriaFacialEmpleado({
-    empleadoId,
+  const res = await guardarBiometriaFacialInterno({
+    empleadoId: sesion.empleado.id,
     descriptor,
     fotoThumbnail: fotoBase64,
+    permitirSobrescritura: false,
   });
 
   if (!res.success) {
-    return { success: false, error: res.error || "Error al almacenar el modelo biométrico." };
+    return {
+      success: false,
+      error: res.error || "Error al almacenar el modelo biométrico.",
+    };
   }
+
+  revalidatePath("/empleados");
 
   return {
     success: true,
-    message: "¡Modelo Face ID registrado exitosamente! A partir de ahora tus asistencias se verificarán contra tu rostro.",
+    message:
+      "¡Modelo Face ID registrado exitosamente! A partir de ahora tus asistencias se verificarán contra tu rostro.",
   };
 }
 
 /**
- * Registra un marcaje de asistencia online validando:
- * 1) Geocerca principal del taller
- * 2) O geocercas extraordinarias por viaje vigentes para el empleado
+ * Registra un marcaje de asistencia online para el empleado autenticado en el servidor.
+ * Obtiene la identidad exclusivamente de la cookie HttpOnly validada.
  */
 export async function registrarMarcajeOnline(params: {
-  empleadoId: string;
   tipoEvento: TipoEventoChecador;
   latitud: number;
   longitud: number;
@@ -318,6 +461,7 @@ export async function registrarMarcajeOnline(params: {
   success: boolean;
   message?: string;
   error?: string;
+  unauthorized?: boolean;
   fueraDeRango?: boolean;
   distanciaMetros?: number;
   radioPermitido?: number;
@@ -326,8 +470,13 @@ export async function registrarMarcajeOnline(params: {
   fraudeFacial?: boolean;
   similitudFacial?: number;
 }> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return { success: false, unauthorized: true, error: sesion.error };
+  }
+
+  const emp = sesion.empleado;
   const {
-    empleadoId,
     tipoEvento,
     latitud,
     longitud,
@@ -336,11 +485,18 @@ export async function registrarMarcajeOnline(params: {
     pruebaDeVidaExitosa,
   } = params;
 
-  if (!empleadoId) {
-    return { success: false, error: "Identificador de empleado no válido." };
+  if (
+    !["ENTRADA", "SALIDA", "INICIO_DESCANSO", "FIN_DESCANSO"].includes(tipoEvento)
+  ) {
+    return { success: false, error: "Tipo de evento de asistencia no válido." };
   }
 
-  if (isNaN(latitud) || isNaN(longitud)) {
+  if (
+    typeof latitud !== "number" ||
+    typeof longitud !== "number" ||
+    !Number.isFinite(latitud) ||
+    !Number.isFinite(longitud)
+  ) {
     return {
       success: false,
       error: "No se recibieron coordenadas GPS válidas. Activa el GPS de tu celular.",
@@ -349,38 +505,14 @@ export async function registrarMarcajeOnline(params: {
 
   const adminClient = createAdminClient();
 
-  // 1. Obtener empleado
-  const { data: emp, error: empError } = await adminClient
-    .from("empleados")
-    .select("*")
-    .eq("id", empleadoId)
-    .single();
-
-  if (empError || !emp || !emp.activo || !emp.permite_checado_web) {
-    return {
-      success: false,
-      error: "Empleado inactivo o no autorizado para checado web.",
-    };
-  }
-
-  // 2. Obtener configuración del taller
+  // 1. Obtener configuración del taller
   const { data: config } = await adminClient
     .from("configuracion_taller")
     .select("*")
     .limit(1)
     .maybeSingle();
 
-  const configTaller: ConfiguracionTallerRow = config ?? {
-    id: "00000000-0000-0000-0000-000000000001",
-    nombre_taller: "Servicio Mecánico López",
-    direccion_taller: "Av. Principal del Taller",
-    checado_web_habilitado: true,
-    latitud: 19.432608,
-    longitud: -99.133209,
-    radio_tolerancia_metros: 150,
-    dia_descanso_semanal: 0,
-    fecha_actualizacion: new Date().toISOString(),
-  };
+  const configTaller: ConfiguracionTallerRow = config ?? CONFIG_TALLER_FALLBACK();
 
   if (!configTaller.checado_web_habilitado) {
     return {
@@ -389,7 +521,7 @@ export async function registrarMarcajeOnline(params: {
     };
   }
 
-  // 3. Evaluar distancia respecto al taller principal
+  // 2. Evaluar distancia respecto al taller principal
   const distanciaTaller = await calcularDistanciaMetros(
     latitud,
     longitud,
@@ -402,10 +534,9 @@ export async function registrarMarcajeOnline(params: {
   let esViaje = false;
   let lugarNombre = configTaller.nombre_taller;
   let distanciaFinal = distanciaTaller;
-  let radioFinal = radioTaller;
   let permisoViajeId: string | null = null;
 
-  // 4. Si está fuera del taller principal, evaluar permisos de viaje activos
+  // 3. Si está fuera del taller principal, evaluar permisos de viaje activos del empleado autenticado
   if (!esValido) {
     const hoyStr = obtenerFechaHoyMerida();
     const { data: permisosViaje } = await adminClient
@@ -430,7 +561,6 @@ export async function registrarMarcajeOnline(params: {
         esViaje = true;
         lugarNombre = `${p.nombre_lugar} (${p.motivo})`;
         distanciaFinal = d;
-        radioFinal = radioPermiso;
         permisoViajeId = p.id;
         break;
       }
@@ -447,52 +577,66 @@ export async function registrarMarcajeOnline(params: {
     };
   }
 
-  // 5. Verificación Biométrica Facial Face ID (Anti-Fraude y Anti-Suplantación)
+  // 4. Verificación Biométrica Facial Face ID (fail-closed)
   let validacionIdentidad = fotoBase64 ? "BIOMETRIA_FOTOGRAFICA" : "PIN_GPS";
   let similitudFacialRegistrada: number | null = null;
   let distanciaEuclidianaRegistrada: number | null = null;
 
-  try {
-    const biometria = await obtenerBiometriaFacialEmpleado(emp.id);
-
-    if (biometria.enrolado && biometria.descriptor && biometria.descriptor.length === 128) {
-      // El empleado tiene biometría facial enrolada obligatoria
-      if (!descriptorEnVivo || descriptorEnVivo.length !== 128) {
-        return {
-          success: false,
-          fraudeFacial: true,
-          error: `Verificación Face ID requerida: El trabajador ${emp.nombre} ${emp.apellidos} tiene enrolamiento biométrico facial obligatorio. Enciende tu cámara para validar tu rostro.`,
-        };
-      }
-
-      const comparacion = compararDescriptoresFaciales(biometria.descriptor, descriptorEnVivo);
-      similitudFacialRegistrada = Math.round(comparacion.porcentajeSimilitud);
-      distanciaEuclidianaRegistrada = Number(comparacion.distanciaEuclidiana.toFixed(4));
-
-      if (!comparacion.coincide) {
-        return {
-          success: false,
-          fraudeFacial: true,
-          similitudFacial: similitudFacialRegistrada,
-          error: `Alerta Anti-Fraude: El rostro capturado no coincide con el Face ID registrado de ${emp.nombre} (Similitud: ${similitudFacialRegistrada}%, requerido mínimo ${Math.round(UMBRAL_SIMILITUD_MATCH)}%). Marcaje rechazado por seguridad.`,
-        };
-      }
-
-      validacionIdentidad = "FACE_ID_BIOMETRICO_VERIFICADO";
-    } else if (descriptorEnVivo && descriptorEnVivo.length === 128 && fotoBase64) {
-      // Si el empleado aún no estaba enrolado y presenta una muestra facial válida, auto-enrolar baseline
-      await guardarBiometriaFacialEmpleado({
-        empleadoId: emp.id,
-        descriptor: descriptorEnVivo,
-        fotoThumbnail: fotoBase64,
-      });
-      validacionIdentidad = "FACE_ID_PRIMER_ENROLAMIENTO";
-    }
-  } catch (errBiom) {
-    console.error("Aviso en validación Face ID:", errBiom);
+  const biometria = await obtenerBiometriaFacialInterno(emp.id);
+  if (biometria.error) {
+    return {
+      success: false,
+      fraudeFacial: true,
+      error:
+        "No fue posible verificar tu perfil Face ID en este momento. Intenta de nuevo en unos segundos.",
+    };
   }
 
-  // 6. Guardar evento de asistencia con idempotencia
+  if (biometria.enrolado && biometria.descriptor && biometria.descriptor.length === 128) {
+    if (
+      !Array.isArray(descriptorEnVivo) ||
+      descriptorEnVivo.length !== 128 ||
+      !descriptorEnVivo.every((v) => typeof v === "number" && Number.isFinite(v))
+    ) {
+      return {
+        success: false,
+        fraudeFacial: true,
+        error: `Verificación Face ID requerida: El trabajador ${emp.nombre} ${emp.apellidos} tiene enrolamiento biométrico facial obligatorio. Enciende tu cámara para validar tu rostro.`,
+      };
+    }
+
+    const comparacion = compararDescriptoresFaciales(biometria.descriptor, descriptorEnVivo);
+    similitudFacialRegistrada = Math.round(comparacion.porcentajeSimilitud);
+    distanciaEuclidianaRegistrada = Number(comparacion.distanciaEuclidiana.toFixed(4));
+
+    if (!comparacion.coincide) {
+      return {
+        success: false,
+        fraudeFacial: true,
+        similitudFacial: similitudFacialRegistrada,
+        error: `Alerta Anti-Fraude: El rostro capturado no coincide con el Face ID registrado de ${emp.nombre} (Similitud: ${similitudFacialRegistrada}%, requerido mínimo ${Math.round(UMBRAL_SIMILITUD_MATCH)}%). Marcaje rechazado por seguridad.`,
+      };
+    }
+
+    validacionIdentidad = "FACE_ID_BIOMETRICO_VERIFICADO";
+  } else if (
+    Array.isArray(descriptorEnVivo) &&
+    descriptorEnVivo.length === 128 &&
+    fotoBase64
+  ) {
+    const enrollRes = await guardarBiometriaFacialInterno({
+      empleadoId: emp.id,
+      descriptor: descriptorEnVivo,
+      fotoThumbnail: fotoBase64,
+      permitirSobrescritura: false,
+    });
+    if (enrollRes.success) {
+      validacionIdentidad = "FACE_ID_PRIMER_ENROLAMIENTO";
+      revalidatePath("/empleados");
+    }
+  }
+
+  // 5. Guardar evento de asistencia con idempotencia
   const ahora = new Date();
   const fechaStr = ahora.toISOString();
   const minutoVentana = fechaStr.slice(0, 16);
@@ -533,7 +677,8 @@ export async function registrarMarcajeOnline(params: {
     if (insertError.code === "23505") {
       return {
         success: false,
-        error: "Ya registraste este marcaje hace un instante. Espera un momento antes de volver a checar.",
+        error:
+          "Ya registraste este marcaje hace un instante. Espera un momento antes de volver a checar.",
       };
     }
     return {
@@ -560,34 +705,46 @@ export async function registrarMarcajeOnline(params: {
 }
 
 /**
- * Consulta los marcajes del día actual para un empleado en America/Merida.
+ * Consulta los marcajes del día actual del empleado autenticado en America/Merida.
  */
-export async function obtenerMarcajesDelDia(
-  empleadoId: string
-): Promise<AsistenciaRow[]> {
+export async function obtenerMarcajesDelDia(): Promise<{
+  success: boolean;
+  marcajes: AsistenciaRow[];
+  error?: string;
+  unauthorized?: boolean;
+}> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return {
+      success: false,
+      unauthorized: true,
+      error: sesion.error,
+      marcajes: [],
+    };
+  }
+
   const adminClient = createAdminClient();
   const { inicioUtc, finUtc } = obtenerRangoDiaMeridaEnUtc();
 
   const { data, error } = await adminClient
     .from("asistencias")
     .select("*")
-    .eq("empleado_id", empleadoId)
+    .eq("empleado_id", sesion.empleado.id)
     .gte("fecha_hora", inicioUtc)
     .lte("fecha_hora", finUtc)
     .order("fecha_hora", { ascending: false });
 
-  if (error || !data) return [];
-  return data;
+  if (error || !data) {
+    return { success: false, marcajes: [], error: "No se pudieron consultar tus marcajes." };
+  }
+  return { success: true, marcajes: data };
 }
 
 /**
- * Solicita una incidencia (vacaciones, falta justificada, permiso, incapacidad).
- * Aplica validaciones estrictas de zona horaria (America/Merida), bloqueo de fechas pasadas,
- * soporte de retroactividad justificada para incapacidades médicas del IMSS (hasta 30 días)
- * y almacenamiento seguro inmutable de comprobantes en Supabase Storage sin OCR/IA externa.
+ * Solicita una incidencia (vacaciones, falta justificada, permiso, incapacidad)
+ * exclusivamente para el empleado autenticado en el servidor.
  */
 export async function registrarIncidencia(params: {
-  empleadoId: string;
   tipo: TipoIncidencia;
   fechaInicio: string;
   fechaFin: string;
@@ -599,11 +756,18 @@ export async function registrarIncidencia(params: {
   success: boolean;
   message?: string;
   error?: string;
+  unauthorized?: boolean;
   incidencia?: IncidenciaRow;
 }> {
-  // 1. Validación de esquema con Zod
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return { success: false, unauthorized: true, error: sesion.error };
+  }
+
+  const empleadoId = sesion.empleado.id;
+
+  // 1. Validación de esquema con Zod (sin aceptar empleadoId desde el cliente)
   const validacion = IncidenciaFormSchema.safeParse({
-    empleadoId: params.empleadoId,
     tipo: params.tipo,
     fechaInicio: params.fechaInicio,
     fechaFin: params.fechaFin,
@@ -625,18 +789,20 @@ export async function registrarIncidencia(params: {
     if (!params.archivoBase64) {
       return {
         success: false,
-        error: "Para solicitar incapacidad médica del IMSS es obligatorio adjuntar el documento justificante (JPG, PNG o PDF).",
+        error:
+          "Para solicitar incapacidad médica del IMSS es obligatorio adjuntar el documento justificante (JPG, PNG o PDF).",
       };
     }
     if (!params.consentimientoSalud) {
       return {
         success: false,
-        error: "Debes autorizar el consentimiento para el tratamiento confidencial de tu documento de salud.",
+        error:
+          "Debes autorizar el consentimiento para el tratamiento confidencial de tu documento de salud.",
       };
     }
   }
 
-  // 3. Procesamiento y subida segura del justificante a Storage privado
+  // 3. Procesamiento y subida segura del justificante a Storage privado bajo el empleado autenticado
   let documentoPath: string | null = null;
   let documentoNombreOriginal: string | null = null;
   let documentoHash: string | null = null;
@@ -649,7 +815,6 @@ export async function registrarIncidencia(params: {
     const buffer = Buffer.from(base64Limpio, "base64");
     documentoBytes = buffer.length;
 
-    // Validación de tamaño máximo (5 MB)
     if (documentoBytes > 5 * 1024 * 1024) {
       return {
         success: false,
@@ -657,7 +822,6 @@ export async function registrarIncidencia(params: {
       };
     }
 
-    // Validación rigurosa de magic bytes
     const checkMagic = validarMagicBytesArchivo(buffer);
     if (!checkMagic.valido || !checkMagic.mimeDetectado || !checkMagic.extensionSugerida) {
       return {
@@ -667,9 +831,10 @@ export async function registrarIncidencia(params: {
     }
 
     documentoMime = checkMagic.mimeDetectado;
-    documentoNombreOriginal = params.archivoNombre?.slice(0, 150) || `justificante.${checkMagic.extensionSugerida}`;
+    documentoNombreOriginal =
+      params.archivoNombre?.slice(0, 150) || `justificante.${checkMagic.extensionSugerida}`;
     documentoHash = crypto.createHash("sha256").update(buffer).digest("hex");
-    documentoPath = `${params.empleadoId}/${crypto.randomUUID()}.${checkMagic.extensionSugerida}`;
+    documentoPath = `${empleadoId}/${crypto.randomUUID()}.${checkMagic.extensionSugerida}`;
     documentoEstado = "PENDIENTE_REVISION";
 
     const { error: uploadError } = await adminClient.storage
@@ -691,24 +856,27 @@ export async function registrarIncidencia(params: {
   let diasEfectivos = calcularDiasEntreFechas(params.fechaInicio, params.fechaFin);
   if (params.tipo === "VACACIONES") {
     try {
-      const { data: diasHabiles, error: rpcErr } = await adminClient.rpc("dias_habiles_vacaciones", {
-        fecha_inicio: params.fechaInicio,
-        fecha_fin: params.fechaFin,
-      });
+      const { data: diasHabiles, error: rpcErr } = await adminClient.rpc(
+        "dias_habiles_vacaciones",
+        {
+          fecha_inicio: params.fechaInicio,
+          fecha_fin: params.fechaFin,
+        }
+      );
       if (!rpcErr && typeof diasHabiles === "number") {
         diasEfectivos = diasHabiles;
       }
     } catch {
-      // tolerante si la función de vacaciones aún no está compilada
+      // Tolerante si la función de vacaciones aún no está compilada
     }
   }
 
-  // 5. Inserción protegida en la base de datos
+  // 5. Inserción protegida en la base de datos usando exclusivamente empleadoId de sesión
   const ahora = new Date().toISOString();
   const { data, error } = await adminClient
     .from("incidencias_empleado")
     .insert({
-      empleado_id: params.empleadoId,
+      empleado_id: empleadoId,
       tipo: params.tipo,
       fecha_inicio: params.fechaInicio,
       fecha_fin: params.fechaFin,
@@ -742,22 +910,37 @@ export async function registrarIncidencia(params: {
 }
 
 /**
- * Obtiene el historial de incidencias del empleado.
+ * Obtiene el historial de incidencias exclusivamente del empleado autenticado.
  */
-export async function obtenerIncidenciasEmpleado(
-  empleadoId: string
-): Promise<IncidenciaRow[]> {
+export async function obtenerIncidenciasEmpleado(): Promise<{
+  success: boolean;
+  incidencias: IncidenciaRow[];
+  error?: string;
+  unauthorized?: boolean;
+}> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return {
+      success: false,
+      unauthorized: true,
+      error: sesion.error,
+      incidencias: [],
+    };
+  }
+
   const adminClient = createAdminClient();
 
   const { data, error } = await adminClient
     .from("incidencias_empleado")
     .select("*")
-    .eq("empleado_id", empleadoId)
+    .eq("empleado_id", sesion.empleado.id)
     .order("fecha_creacion", { ascending: false })
     .limit(20);
 
-  if (error || !data) return [];
-  return data;
+  if (error || !data) {
+    return { success: false, incidencias: [], error: "No se pudo consultar tu historial." };
+  }
+  return { success: true, incidencias: data };
 }
 
 export interface FaltaDetectada {
@@ -769,25 +952,35 @@ export interface FaltaDetectada {
 }
 
 /**
- * Detecta inasistencias injustificadas del empleado en los últimos 30 días laborales
- * tomando en cuenta el horario laboral oficial, días de descanso y festivos.
+ * Detecta inasistencias injustificadas del empleado autenticado en los últimos 30 días laborales.
  */
-export async function obtenerFaltasDetectadasEmpleado(
-  empleadoId: string
-): Promise<FaltaDetectada[]> {
-  try {
-    if (!empleadoId) return [];
+export async function obtenerFaltasDetectadasEmpleado(): Promise<{
+  success: boolean;
+  faltas: FaltaDetectada[];
+  error?: string;
+  unauthorized?: boolean;
+}> {
+  const sesion = await obtenerEmpleadoAutenticado({ requireWebCheckin: true });
+  if (!sesion.ok) {
+    return {
+      success: false,
+      unauthorized: true,
+      error: sesion.error,
+      faltas: [],
+    };
+  }
 
+  const empleadoId = sesion.empleado.id;
+
+  try {
     const adminClient = createAdminClient();
     const hoyMerida = obtenerFechaHoyMerida();
     const horario = await obtenerHorarioLaboralConfig();
 
-    // Rango de análisis: últimos 30 días naturales
     const hace30Dias = new Date();
     hace30Dias.setDate(hace30Dias.getDate() - 30);
     const hace30DiasStr = obtenerFechaHoyMerida(hace30Dias);
 
-    // 1. Días festivos oficiales en ese periodo
     const { data: festivos } = await adminClient
       .from("dias_festivos_oficiales")
       .select("fecha")
@@ -796,7 +989,6 @@ export async function obtenerFaltasDetectadasEmpleado(
 
     const festivosSet = new Set((festivos || []).map((f) => f.fecha));
 
-    // 2. Marcajes de asistencia del empleado en los últimos 30 días
     const fechaInicioIso = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
     const { data: asistencias } = await adminClient
       .from("asistencias")
@@ -811,7 +1003,6 @@ export async function obtenerFaltasDetectadasEmpleado(
       }
     }
 
-    // 3. Incidencias registradas (aprobadas o pendientes) en los últimos 30 días
     const { data: incidencias } = await adminClient
       .from("incidencias_empleado")
       .select("fecha_inicio, fecha_fin, estado")
@@ -821,8 +1012,7 @@ export async function obtenerFaltasDetectadasEmpleado(
     const diasConIncidencia = new Set<string>();
     if (incidencias) {
       for (const inc of incidencias) {
-        // Expandir rango de fechas
-        let actual = new Date(inc.fecha_inicio + "T12:00:00Z");
+        const actual = new Date(inc.fecha_inicio + "T12:00:00Z");
         const fin = new Date(inc.fecha_fin + "T12:00:00Z");
         while (actual <= fin) {
           diasConIncidencia.add(actual.toISOString().slice(0, 10));
@@ -831,23 +1021,28 @@ export async function obtenerFaltasDetectadasEmpleado(
       }
     }
 
-    // 4. Evaluar día por día hacia atrás desde ayer
     const faltasDetectadas: FaltaDetectada[] = [];
-    const DIAS_NOMBRES = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+    const DIAS_NOMBRES = [
+      "Domingo",
+      "Lunes",
+      "Martes",
+      "Miércoles",
+      "Jueves",
+      "Viernes",
+      "Sábado",
+    ];
 
     for (let offset = 1; offset <= 30; offset++) {
       const fechaCursor = new Date();
       fechaCursor.setDate(fechaCursor.getDate() - offset);
       const fechaStr = obtenerFechaHoyMerida(fechaCursor);
 
-      // Si es festivo oficial, no es falta
       if (festivosSet.has(fechaStr)) continue;
 
-      // Obtener día de la semana
-      const diaSemanaNum = fechaCursor.getDay(); // 0 = Domingo, 6 = Sábado
-
-      // Días de descanso configurados
-      const diasDescanso = horario.finDeSemana.diasDescanso || [horario.finDeSemana.diaDescansoSemanal];
+      const diaSemanaNum = fechaCursor.getDay();
+      const diasDescanso = horario.finDeSemana.diasDescanso || [
+        horario.finDeSemana.diaDescansoSemanal,
+      ];
       if (diasDescanso.includes(diaSemanaNum)) continue;
 
       let esLaborable = false;
@@ -862,14 +1057,9 @@ export async function obtenerFaltasDetectadasEmpleado(
       }
 
       if (!esLaborable) continue;
-
-      // Si ya tiene asistencia registrada, no es falta
       if (diasConAsistencia.has(fechaStr)) continue;
-
-      // Si ya tiene justificación o vacaciones en trámite/aprobadas, no es falta
       if (diasConIncidencia.has(fechaStr)) continue;
 
-      // Formato legible en español
       const diaNombre = DIAS_NOMBRES[diaSemanaNum];
       const fechaFormateada = fechaCursor.toLocaleDateString("es-MX", {
         weekday: "long",
@@ -880,16 +1070,21 @@ export async function obtenerFaltasDetectadasEmpleado(
 
       faltasDetectadas.push({
         fecha: fechaStr,
-        fechaFormateada: fechaFormateada.charAt(0).toUpperCase() + fechaFormateada.slice(1),
+        fechaFormateada:
+          fechaFormateada.charAt(0).toUpperCase() + fechaFormateada.slice(1),
         diaSemana: diaNombre,
         turno,
         motivoSugerido: `Justificación de inasistencia del ${diaNombre} ${fechaStr}`,
       });
     }
 
-    return faltasDetectadas;
+    return { success: true, faltas: faltasDetectadas };
   } catch (err) {
     console.error("[Checador] Error al detectar faltas del empleado:", err);
-    return [];
+    return {
+      success: false,
+      faltas: [],
+      error: "No fue posible analizar tus inasistencias recientes.",
+    };
   }
 }

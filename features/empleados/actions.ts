@@ -4,6 +4,11 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { empleadoSchema } from "@/lib/validaciones/empleados.schema";
+import {
+  BUCKET_BIOMETRIA,
+  guardarBiometriaFacialInterno,
+  obtenerBiometriaFacialInterno,
+} from "@/lib/biometria/biometria-storage";
 import type { Database, Json } from "@/types/database.types";
 
 export type EmpleadoRow = Database["public"]["Tables"]["empleados"]["Row"];
@@ -460,109 +465,54 @@ export async function cambiarEstadoEmpleado(
   };
 }
 
-const BUCKET_BIOMETRIA = "biometria-facial";
-
 /**
- * Guarda o actualiza el descriptor biométrico Face ID (128D) y fotografía de referencia del empleado.
+ * Guarda o actualiza el descriptor biométrico Face ID (128D) de un empleado desde el panel.
+ * Operación estrictamente administrativa: exige sesión activa con rol ADMINISTRADOR.
  */
 export async function guardarBiometriaFacialEmpleado(params: {
   empleadoId: string;
   descriptor: number[];
   fotoThumbnail: string;
 }): Promise<{ success: boolean; error?: string }> {
-  try {
-    const { empleadoId, descriptor, fotoThumbnail } = params;
-    if (!empleadoId || !descriptor || descriptor.length !== 128) {
-      return { success: false, error: "Descriptor facial inválido o incompleto." };
-    }
-
-    const adminClient = createAdminClient();
-
-    // Asegurar que el bucket privado exista
-    await adminClient.storage.createBucket(BUCKET_BIOMETRIA, { public: false }).catch(() => {});
-
-    const payload = JSON.stringify({
-      empleadoId,
-      descriptor,
-      fotoThumbnail,
-      fechaEnrolamiento: new Date().toISOString(),
-      version: "1.0",
-    });
-
-    const filePath = `descriptores/${empleadoId}.json`;
-    const { error: uploadError } = await adminClient.storage
-      .from(BUCKET_BIOMETRIA)
-      .upload(filePath, payload, {
-        contentType: "application/json",
-        upsert: true,
-      });
-
-    if (uploadError) {
-      return { success: false, error: `Error al almacenar biometría: ${uploadError.message}` };
-    }
-
-    // Si no tiene código biométrico asignado en base de datos, asignarle uno referencial
-    const { data: empActual } = await adminClient
-      .from("empleados")
-      .select("codigo_biometrico")
-      .eq("id", empleadoId)
-      .maybeSingle();
-
-    if (!empActual?.codigo_biometrico || empActual.codigo_biometrico.trim() === "") {
-      await adminClient
-        .from("empleados")
-        .update({
-          codigo_biometrico: `FACE_${empleadoId.slice(0, 6).toUpperCase()}`,
-        })
-        .eq("id", empleadoId);
-    }
-
-    revalidatePath("/empleados");
-    return { success: true };
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Error al guardar biometría facial.",
-    };
+  const auth = await verificarAdministrador();
+  if (!auth.ok) {
+    return { success: false, error: auth.error };
   }
+
+  const res = await guardarBiometriaFacialInterno({
+    empleadoId: params.empleadoId,
+    descriptor: params.descriptor,
+    fotoThumbnail: params.fotoThumbnail,
+    permitirSobrescritura: true,
+  });
+
+  if (res.success) {
+    revalidatePath("/empleados");
+  }
+
+  return res;
 }
 
 /**
- * Obtiene el descriptor biométrico Face ID enrolado de un empleado para cotejo 1:1 anti-fraude.
+ * Consulta el estado de enrolamiento Face ID de un empleado para el panel administrativo.
+ * Exige rol ADMINISTRADOR y nunca expone el vector biométrico de 128D al navegador.
  */
-export async function obtenerBiometriaFacialEmpleado(
-  empleadoId: string
-): Promise<{
+export async function obtenerBiometriaFacialEmpleado(empleadoId: string): Promise<{
   enrolado: boolean;
-  descriptor?: number[];
   fotoThumbnail?: string;
   fechaEnrolamiento?: string;
   error?: string;
 }> {
-  try {
-    if (!empleadoId) return { enrolado: false };
-
-    const adminClient = createAdminClient();
-    const filePath = `descriptores/${empleadoId}.json`;
-
-    const { data, error } = await adminClient.storage
-      .from(BUCKET_BIOMETRIA)
-      .download(filePath);
-
-    if (error || !data) {
-      return { enrolado: false };
-    }
-
-    const text = await data.text();
-    const parsed = JSON.parse(text);
-
-    return {
-      enrolado: Boolean(parsed.descriptor && parsed.descriptor.length === 128),
-      descriptor: parsed.descriptor,
-      fotoThumbnail: parsed.fotoThumbnail,
-      fechaEnrolamiento: parsed.fechaEnrolamiento,
-    };
-  } catch {
-    return { enrolado: false };
+  const auth = await verificarAdministrador();
+  if (!auth.ok) {
+    return { enrolado: false, error: auth.error };
   }
+
+  const res = await obtenerBiometriaFacialInterno(empleadoId);
+  return {
+    enrolado: res.enrolado,
+    fotoThumbnail: res.fotoThumbnail,
+    fechaEnrolamiento: res.fechaEnrolamiento,
+    error: res.error,
+  };
 }
