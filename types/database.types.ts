@@ -112,6 +112,11 @@ export interface Database {
           nombre: string;
           modelo: string;
           direccion_ip: string | null;
+          ubicacion: string | null;
+          zona_horaria: string;
+          fecha_inicio_operacion_utc: string | null;
+          tolerancia_adelanto_segundos: number | null;
+          tolerancia_atraso_segundos: number | null;
           token_hash: string;
           activo: boolean;
           fecha_baja: string | null;
@@ -124,6 +129,11 @@ export interface Database {
           nombre: string;
           modelo?: string;
           direccion_ip?: string | null;
+          ubicacion?: string | null;
+          zona_horaria?: string;
+          fecha_inicio_operacion_utc?: string | null;
+          tolerancia_adelanto_segundos?: number | null;
+          tolerancia_atraso_segundos?: number | null;
           token_hash: string;
           activo?: boolean;
           fecha_baja?: string | null;
@@ -136,6 +146,11 @@ export interface Database {
           nombre?: string;
           modelo?: string;
           direccion_ip?: string | null;
+          ubicacion?: string | null;
+          zona_horaria?: string;
+          fecha_inicio_operacion_utc?: string | null;
+          tolerancia_adelanto_segundos?: number | null;
+          tolerancia_atraso_segundos?: number | null;
           token_hash?: string;
           activo?: boolean;
           fecha_baja?: string | null;
@@ -535,6 +550,31 @@ export interface Database {
           fecha_fin: string;
         };
         Returns: number;
+      };
+      ingestar_evento_biometrico_crudo: {
+        Args: {
+          p_origen_event_uuid: string;
+          p_numero_serie: string;
+          p_codigo_biometrico_recibido: string | null;
+          p_codigo_estado_original: string | null;
+          p_estado_interpretado: string;
+          p_fecha_hora_dispositivo: string | null;
+          p_fecha_hora_utc: string | null;
+          p_zona_horaria_referencia: string;
+          p_recibido_en_receptor_utc: string;
+          p_clave_marcaje: string | null;
+          p_linea_original: string;
+          p_payload_original: Json;
+          p_origen_mensaje_id?: number | null;
+          p_origen_numero_linea?: number | null;
+          p_origen_mensaje_sha256?: string | null;
+        };
+        Returns: {
+          evento_id: string;
+          estado_procesamiento: string;
+          asistencia_id: string | null;
+          fue_reintento: boolean;
+        }[];
       };
     };
     Enums: Record<string, never>;
