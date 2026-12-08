@@ -11,6 +11,8 @@ import {
 } from "@/lib/lft/calculo-horas";
 import {
   obtenerFechaHoyMerida,
+  obtenerInicioDiaMeridaEnUtc,
+  obtenerRangoMesMeridaEnUtc,
   sumarDiasAFecha,
   formatearHorasDecimales,
 } from "@/lib/utils/fechas-laborales";
@@ -120,7 +122,8 @@ export async function obtenerMetricasDashboard(): Promise<{
 
     const empleadosEnViajeIds = new Set((permisosViaje || []).map((p) => p.empleado_id));
 
-    // 4. Obtener asistencias de los últimos 7 días
+    // 4. Obtener asistencias de los últimos 7 días (anclado a America/Merida)
+    const inicioSemanaUtc = obtenerInicioDiaMeridaEnUtc(hace7DiasStr);
     const { data: asistenciasSemana, error: asisError } = await adminClient
       .from("asistencias")
       .select(`
@@ -138,7 +141,7 @@ export async function obtenerMetricasDashboard(): Promise<{
           puesto
         )
       `)
-      .gte("fecha_hora", `${hace7DiasStr}T06:00:00.000Z`)
+      .gte("fecha_hora", inicioSemanaUtc)
       .order("fecha_hora", { ascending: false });
 
     if (asisError) throw asisError;
@@ -510,18 +513,17 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
       radioToleranciaMetros: config?.radio_tolerancia_metros || 150,
     };
 
-    // 3. Rango del mes
-    const primerDiaMes = `${anio}-${String(mes).padStart(2, "0")}-01`;
-    const diasEnMes = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
-    const ultimoDiaMes = `${anio}-${String(mes).padStart(2, "0")}-${String(diasEnMes).padStart(2, "0")}`;
+    // 3. Rango del mes completo en America/Merida convertido a UTC [inicio, finExclusivo)
+    const { primerDiaMes, ultimoDiaMes, diasEnMes, inicioUtc, finExclusivoUtc } =
+      obtenerRangoMesMeridaEnUtc(anio, mes);
 
     // 4. Consultar asistencias del empleado en el mes
     const { data: asistenciasRaw, error: asisError } = await adminClient
       .from("asistencias")
       .select("*")
       .eq("empleado_id", empTarget.id)
-      .gte("fecha_hora", `${primerDiaMes}T00:00:00.000Z`)
-      .lte("fecha_hora", `${ultimoDiaMes}T23:59:59.999Z`)
+      .gte("fecha_hora", inicioUtc)
+      .lt("fecha_hora", finExclusivoUtc)
       .order("fecha_hora", { ascending: true });
 
     if (asisError) throw asisError;
@@ -549,10 +551,10 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
       }
     }
 
-    // Mapear eventos por fecha
+    // Mapear eventos por fecha calendario en America/Merida
     const mapaEventosDia = new Map<string, any[]>();
     for (const a of asistenciasRaw || []) {
-      const dStr = a.fecha_hora.slice(0, 10);
+      const dStr = obtenerFechaHoyMerida(a.fecha_hora);
       if (!mapaEventosDia.has(dStr)) {
         mapaEventosDia.set(dStr, []);
       }

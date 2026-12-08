@@ -21,7 +21,7 @@ const formateadorHora = new Intl.DateTimeFormat("es-MX", {
   timeZone: ZONA_HORARIA_MERIDA,
   hour: "2-digit",
   minute: "2-digit",
-  hour12: false,
+  hourCycle: "h23",
 });
 
 const formateadorPartes = new Intl.DateTimeFormat("en-US", {
@@ -32,8 +32,57 @@ const formateadorPartes = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "numeric",
   second: "numeric",
-  hour12: false,
+  hourCycle: "h23",
 });
+
+/**
+ * Calcula el desfase exacto en milisegundos entre UTC y la zona IANA America/Merida
+ * para un instante dado (ej. -21600000 ms para UTC-6).
+ */
+function obtenerDesfaseMeridaMs(instanteUtcMs: number): number {
+  const partes = formateadorPartes.formatToParts(new Date(instanteUtcMs));
+  let year = 0;
+  let month = 1;
+  let day = 1;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+
+  for (const p of partes) {
+    if (p.type === "year") year = Number(p.value);
+    else if (p.type === "month") month = Number(p.value);
+    else if (p.type === "day") day = Number(p.value);
+    else if (p.type === "hour") hour = Number(p.value);
+    else if (p.type === "minute") minute = Number(p.value);
+    else if (p.type === "second") second = Number(p.value);
+  }
+
+  if (hour === 24) hour = 0;
+
+  const horaLocalComoUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const instanteSinMs = Math.floor(instanteUtcMs / 1000) * 1000;
+  return horaLocalComoUtcMs - instanteSinMs;
+}
+
+/**
+ * Convierte una fecha/hora de pared en America/Merida a timestamp UTC exacto en milisegundos
+ * usando exclusivamente la definición IANA de Intl.DateTimeFormat (sin desfases manuales fijos).
+ */
+function meridaWallClockAUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  ms = 0
+): number {
+  const aproximacionUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  const desfase1 = obtenerDesfaseMeridaMs(aproximacionUtcMs);
+  const candidatoUtcMs = aproximacionUtcMs - desfase1;
+  const desfase2 = obtenerDesfaseMeridaMs(candidatoUtcMs);
+  return aproximacionUtcMs - desfase2;
+}
 
 /**
  * Devuelve la fecha actual en America/Merida en formato ISO calendario: YYYY-MM-DD.
@@ -116,30 +165,92 @@ export function sumarDiasAFecha(fechaStr: string, dias: number): string {
 }
 
 /**
- * Obtiene el rango exacto de inicio y fin del día en UTC correspondiente a las 00:00:00 y 23:59:59 de America/Merida.
- * Mérida es UTC-6 (sin horario de verano desde 2022).
- * Por ende:
- *   00:00:00 Mérida = 06:00:00 UTC del mismo día.
- *   23:59:59 Mérida = 05:59:59.999 UTC del día siguiente.
+ * Devuelve el instante UTC exacto correspondiente a las 00:00:00.000 de una fecha
+ * calendario YYYY-MM-DD en la zona horaria IANA America/Merida.
  */
-export function obtenerRangoDiaMeridaEnUtc(fechaYmd?: string): { inicioUtc: string; finUtc: string } {
+export function obtenerInicioDiaMeridaEnUtc(fechaYmd?: string): string {
   const dia = fechaYmd || obtenerFechaHoyMerida();
-  const siguienteDia = sumarDiasAFecha(dia, 1);
+  const [y, m, d] = dia.split("-").map(Number);
+  return new Date(meridaWallClockAUtcMs(y, m, d, 0, 0, 0, 0)).toISOString();
+}
+
+/**
+ * Calcula los límites UTC exactos para un rango de fechas calendario inclusive [fechaInicioYmd, fechaFinYmd]
+ * en America/Merida.
+ *
+ * - inicioUtc: 00:00:00.000 de fechaInicioYmd en America/Merida.
+ * - finExclusivoUtc: 00:00:00.000 del día siguiente a fechaFinYmd en America/Merida
+ *   (recomendado para consultas PostgreSQL con `.gte(..., inicioUtc).lt(..., finExclusivoUtc)`).
+ * - finUtc: 23:59:59.999 de fechaFinYmd en America/Merida (compatibilidad con consultas inclusive).
+ */
+export function obtenerRangoFechasMeridaEnUtc(
+  fechaInicioYmd: string,
+  fechaFinYmd: string
+): { inicioUtc: string; finUtc: string; finExclusivoUtc: string } {
+  const inicioUtc = obtenerInicioDiaMeridaEnUtc(fechaInicioYmd);
+  const siguienteDia = sumarDiasAFecha(fechaFinYmd, 1);
+  const finExclusivoUtc = obtenerInicioDiaMeridaEnUtc(siguienteDia);
+  const finUtc = new Date(Date.parse(finExclusivoUtc) - 1).toISOString();
+
   return {
-    inicioUtc: `${dia}T06:00:00.000Z`,
-    finUtc: `${siguienteDia}T05:59:59.999Z`,
+    inicioUtc,
+    finUtc,
+    finExclusivoUtc,
   };
 }
 
 /**
- * Convierte una fecha YYYY-MM-DD y hora HH:mm ingresadas en horario local America/Merida a un ISO String en UTC.
- * Mérida es UTC-6 (sin horario de verano), por lo que se suman 6 horas a la hora local para obtener UTC.
+ * Obtiene el rango exacto de inicio y fin del día en UTC correspondiente a las
+ * 00:00:00.000 y 23:59:59.999 de America/Merida (calculado dinámicamente vía IANA).
+ */
+export function obtenerRangoDiaMeridaEnUtc(
+  fechaYmd?: string
+): { inicioUtc: string; finUtc: string; finExclusivoUtc: string } {
+  const dia = fechaYmd || obtenerFechaHoyMerida();
+  return obtenerRangoFechasMeridaEnUtc(dia, dia);
+}
+
+/**
+ * Calcula los límites calendario y UTC exactos de un mes completo (1..12) en America/Merida.
+ */
+export function obtenerRangoMesMeridaEnUtc(
+  anio: number,
+  mes: number
+): {
+  primerDiaMes: string;
+  ultimoDiaMes: string;
+  diasEnMes: number;
+  inicioUtc: string;
+  finUtc: string;
+  finExclusivoUtc: string;
+} {
+  const mesStr = String(mes).padStart(2, "0");
+  const primerDiaMes = `${anio}-${mesStr}-01`;
+  const diasEnMes = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+  const ultimoDiaMes = `${anio}-${mesStr}-${String(diasEnMes).padStart(2, "0")}`;
+  const { inicioUtc, finUtc, finExclusivoUtc } = obtenerRangoFechasMeridaEnUtc(
+    primerDiaMes,
+    ultimoDiaMes
+  );
+
+  return {
+    primerDiaMes,
+    ultimoDiaMes,
+    diasEnMes,
+    inicioUtc,
+    finUtc,
+    finExclusivoUtc,
+  };
+}
+
+/**
+ * Convierte una fecha YYYY-MM-DD y hora HH:mm (o HH:mm:ss) ingresadas en horario local
+ * America/Merida a un ISO String en UTC usando la definición IANA de la zona horaria.
  */
 export function convertirFechaHoraMeridaAUtc(fechaYmd: string, horaHhMm: string): string {
   const [y, m, d] = fechaYmd.split("-").map(Number);
-  const [h, min] = horaHhMm.split(":").map(Number);
-  const dateUtc = new Date(Date.UTC(y, m - 1, d, (h || 0) + 6, min || 0, 0, 0));
-  return dateUtc.toISOString();
+  const [h, min, sec] = horaHhMm.split(":").map(Number);
+  return new Date(meridaWallClockAUtcMs(y, m, d, h || 0, min || 0, sec || 0, 0)).toISOString();
 }
 
 /**

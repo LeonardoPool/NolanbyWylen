@@ -11,7 +11,7 @@ import {
 } from "@/lib/lft/calculo-horas";
 import { obtenerConfiguracionTaller, obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
 import { generarLibroExcelAsistencias, type MarcajeDetalladoExcel, type ModificacionAuditoriaExcel } from "./services/generador-excel";
-import { obtenerFechaHoyMerida, sumarDiasAFecha } from "@/lib/utils/fechas-laborales";
+import { obtenerFechaHoyMerida, obtenerRangoFechasMeridaEnUtc } from "@/lib/utils/fechas-laborales";
 
 export interface ReporteEmpleadoLFT {
   empleado: {
@@ -84,14 +84,15 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       };
     }
 
-    // 2. Obtener asistencias del período
+    // 2. Obtener asistencias del período en America/Merida [inicio, finExclusivo)
+    const { inicioUtc, finExclusivoUtc } = obtenerRangoFechasMeridaEnUtc(fechaInicio, fechaFin);
     const empIds = empleados.map((e) => e.id);
     const { data: asistencias, error: asisError } = await adminClient
       .from("asistencias")
       .select("*")
       .in("empleado_id", empIds)
-      .gte("fecha_hora", `${fechaInicio}T06:00:00.000Z`)
-      .lte("fecha_hora", `${sumarDiasAFecha(fechaFin, 1)}T05:59:59.999Z`)
+      .gte("fecha_hora", inicioUtc)
+      .lt("fecha_hora", finExclusivoUtc)
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {
@@ -106,11 +107,11 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       };
     }
 
-    // Mapear eventos por empleado y día
+    // Mapear eventos por empleado y día calendario en America/Merida
     const mapaEventos = new Map<string, Map<string, EventoAsistenciaSimple[]>>();
     for (const a of asistencias || []) {
       const eId = a.empleado_id;
-      const fechaDia = a.fecha_hora.slice(0, 10);
+      const fechaDia = obtenerFechaHoyMerida(a.fecha_hora);
 
       if (!mapaEventos.has(eId)) {
         mapaEventos.set(eId, new Map());
@@ -251,12 +252,13 @@ export async function generarExcelReporteAsistencias(filtros: {
     const empIds = reporteRes.reportesEmpleados.map((r) => r.empleado.id);
     const empMap = new Map(reporteRes.reportesEmpleados.map((r) => [r.empleado.id, r.empleado]));
 
+    const { inicioUtc, finExclusivoUtc } = obtenerRangoFechasMeridaEnUtc(fechaInicio, fechaFin);
     const { data: asistenciasRaw, error: asisError } = await adminClient
       .from("asistencias")
       .select("*")
       .in("empleado_id", empIds)
-      .gte("fecha_hora", `${fechaInicio}T06:00:00.000Z`)
-      .lte("fecha_hora", `${sumarDiasAFecha(fechaFin, 1)}T05:59:59.999Z`)
+      .gte("fecha_hora", inicioUtc)
+      .lt("fecha_hora", finExclusivoUtc)
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {

@@ -16,7 +16,7 @@ import {
 } from "@/lib/lft/calculo-horas";
 import {
   obtenerFechaHoyMerida,
-  sumarDiasAFecha,
+  obtenerRangoFechasMeridaEnUtc,
   convertirFechaHoraMeridaAUtc,
   compararFechasCalendario,
   obtenerMinutosDelDiaMerida,
@@ -58,6 +58,7 @@ export async function obtenerAsistenciasPeriodo(filtros: {
   const adminClient = createAdminClient();
 
   try {
+    const { inicioUtc, finExclusivoUtc } = obtenerRangoFechasMeridaEnUtc(fechaInicio, fechaFin);
     let query = adminClient
       .from("asistencias")
       .select(`
@@ -77,8 +78,8 @@ export async function obtenerAsistenciasPeriodo(filtros: {
           activo
         )
       `)
-      .gte("fecha_hora", `${fechaInicio}T06:00:00.000Z`)
-      .lte("fecha_hora", `${sumarDiasAFecha(fechaFin, 1)}T05:59:59.999Z`)
+      .gte("fecha_hora", inicioUtc)
+      .lt("fecha_hora", finExclusivoUtc)
       .order("fecha_hora", { ascending: true });
 
     if (empleadoId && empleadoId !== "todos") {
