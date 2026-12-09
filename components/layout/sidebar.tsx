@@ -16,6 +16,7 @@ import {
   CalendarDays,
   BarChart3,
   ScrollText,
+  Cpu,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { cerrarSesion } from "@/features/auth/actions";
@@ -36,6 +37,11 @@ const navigationItems = [
     name: "Empleados",
     href: "/empleados",
     icon: Users,
+  },
+  {
+    name: "Dispositivos",
+    href: "/dispositivos",
+    icon: Cpu,
   },
   {
     name: "Asistencias",

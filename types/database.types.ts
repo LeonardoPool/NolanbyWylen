@@ -537,6 +537,57 @@ export interface Database {
         };
         Relationships: [];
       };
+      vinculaciones_biometricas: {
+        Row: {
+          id: string;
+          empleado_id: string;
+          dispositivo_id: string;
+          codigo_biometrico: string;
+          activo: boolean;
+          fecha_vinculacion: string;
+          fecha_desactivacion: string | null;
+          creado_por_perfil_id: string;
+          desactivado_por_perfil_id: string | null;
+          motivo_baja: string | null;
+          reemplazada_por_id: string | null;
+          observaciones: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          empleado_id: string;
+          dispositivo_id: string;
+          codigo_biometrico: string;
+          activo?: boolean;
+          fecha_vinculacion?: string;
+          fecha_desactivacion?: string | null;
+          creado_por_perfil_id: string;
+          desactivado_por_perfil_id?: string | null;
+          motivo_baja?: string | null;
+          reemplazada_por_id?: string | null;
+          observaciones?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          empleado_id?: string;
+          dispositivo_id?: string;
+          codigo_biometrico?: string;
+          activo?: boolean;
+          fecha_vinculacion?: string;
+          fecha_desactivacion?: string | null;
+          creado_por_perfil_id?: string;
+          desactivado_por_perfil_id?: string | null;
+          motivo_baja?: string | null;
+          reemplazada_por_id?: string | null;
+          observaciones?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -574,6 +625,21 @@ export interface Database {
           estado_procesamiento: string;
           asistencia_id: string | null;
           fue_reintento: boolean;
+        }[];
+      };
+      reemplazar_vinculacion_biometrica: {
+        Args: {
+          p_vinculacion_id: string;
+          p_perfil_admin_id: string;
+          p_motivo_baja: string;
+          p_nuevo_codigo_biometrico: string;
+          p_nuevo_empleado_id?: string | null;
+          p_nuevo_dispositivo_id?: string | null;
+          p_observaciones?: string | null;
+        };
+        Returns: {
+          vinculacion_anterior_id: string;
+          nueva_vinculacion_id: string;
         }[];
       };
     };

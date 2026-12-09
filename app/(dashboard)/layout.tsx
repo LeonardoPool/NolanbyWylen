@@ -10,6 +10,7 @@ const RUTAS_PREFETCH_MOVIL = [
   "/dashboard",
   "/analytics",
   "/empleados",
+  "/dispositivos",
   "/asistencias",
   "/incidencias",
   "/vacaciones",
