@@ -8,6 +8,7 @@ import type { Database } from "@/types/database.types";
 const RUTAS_PROTEGIDAS = [
   "/dashboard",
   "/empleados",
+  "/dispositivos",
   "/asistencias",
   "/incidencias",
   "/vacaciones",
