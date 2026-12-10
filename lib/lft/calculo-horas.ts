@@ -11,6 +11,12 @@ export interface EventoAsistenciaSimple {
   metodoRegistro: string;
   fotoUrl?: string | null;
   motivoAjuste?: string | null;
+  origenMarcaje?: string | null;
+  validacionIdentidad?: string | null;
+  modeloDispositivo?: string | null;
+  numeroSerieDispositivo?: string | null;
+  similitudFacial?: number | null;
+  pruebaDeVida?: boolean | null;
 }
 
 export interface JornadaDiariaCalculada {

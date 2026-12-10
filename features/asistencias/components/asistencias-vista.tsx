@@ -18,6 +18,8 @@ import {
   MapPin,
   Cpu,
   Edit3,
+  Fingerprint,
+  ScanFace,
   ShieldCheck,
   TrendingUp,
   AlertTriangle,
@@ -36,6 +38,8 @@ import {
   type JornadaEmpleadoCompleta,
   type ResumenSemanalLFT,
 } from "../actions";
+import type { EventoAsistenciaSimple } from "@/lib/lft/calculo-horas";
+import { clasificarOrigenMarcaje } from "@/lib/asistencias/origen-marcaje";
 import type { EmpleadoRow } from "@/features/empleados/actions";
 import {
   obtenerFechaHoyMerida,
@@ -231,38 +235,65 @@ export function AsistenciasVista({
     return formatearHoraMerida(isoStr);
   }
 
-  function renderBadgeMetodo(ev: any) {
+  function renderBadgeMetodo(ev: EventoAsistenciaSimple | null | undefined) {
     if (!ev) return null;
-    const m = ev.metodoRegistro;
-    if (m === "WEB") {
+    const origen = clasificarOrigenMarcaje(ev);
+
+    if (origen.codigo === "CHECADOR") {
       return (
         <span
-          title="Checado móvil vía GPS"
-          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200"
+          title={origen.descripcion}
+          className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap"
         >
-          <MapPin className="h-2.5 w-2.5 text-blue-600" />
-          WEB
+          <Fingerprint className="h-2.5 w-2.5 text-emerald-600" />
+          {origen.etiqueta}
         </span>
       );
     }
-    if (m === "DISPOSITIVO") {
+
+    if (origen.codigo === "FACE_ID") {
       return (
         <span
-          title="Checador biométrico de huella"
-          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
+          title={origen.descripcion}
+          className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap"
         >
-          <Cpu className="h-2.5 w-2.5 text-emerald-600" />
-          HUELLA
+          <ScanFace className="h-2.5 w-2.5 text-blue-600" />
+          {origen.etiqueta}
         </span>
       );
     }
+
+    if (origen.codigo === "WEB") {
+      return (
+        <span
+          title={origen.descripcion}
+          className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap"
+        >
+          <MapPin className="h-2.5 w-2.5 text-sky-600" />
+          {origen.etiqueta}
+        </span>
+      );
+    }
+
+    if (origen.codigo === "MANUAL") {
+      return (
+        <span
+          title={origen.descripcion}
+          className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap"
+        >
+          <Edit3 className="h-2.5 w-2.5 text-amber-600" />
+          {origen.etiqueta}
+        </span>
+      );
+    }
+
     return (
       <span
-        title={`Marcaje manual auditado: ${ev.motivoAjuste || "Sin motivo"}`}
-        className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200"
+        title={origen.descripcion}
+        className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-zinc-100 text-zinc-700 border border-zinc-200 whitespace-nowrap"
       >
-        <Edit3 className="h-2.5 w-2.5 text-amber-600" />
-        MANUAL
+        <Cpu className="h-2.5 w-2.5 text-zinc-500" />
+        {origen.etiqueta}
       </span>
     );
   }
@@ -1109,16 +1140,24 @@ export function AsistenciasVista({
                               </div>
                             </div>
                             <p className="text-[10px] text-zinc-400 text-center">
-                              Selfie tomada en el momento del marcaje
+                              {clasificarOrigenMarcaje(ev).codigo === "FACE_ID"
+                                ? clasificarOrigenMarcaje(ev).descripcion
+                                : "Selfie tomada en el momento del marcaje"}
                             </p>
                           </div>
-                        ) : ev.metodoRegistro === "DISPOSITIVO" ? (
+                        ) : clasificarOrigenMarcaje(ev).codigo === "CHECADOR" ? (
                           <div className="h-28 rounded-xl border border-dashed border-emerald-200 bg-emerald-50/50 flex flex-col items-center justify-center text-center p-3">
-                            <Cpu className="h-6 w-6 text-emerald-600 mb-1" />
-                            <p className="text-[11px] font-semibold text-emerald-800">Marcaje Biométrico</p>
-                            <p className="text-[10px] text-emerald-600">Huella digital validada en checador físico</p>
+                            <Fingerprint className="h-6 w-6 text-emerald-600 mb-1" />
+                            <p className="text-[11px] font-semibold text-emerald-800">
+                              Checador Biométrico
+                            </p>
+                            <p className="text-[10px] text-emerald-700">
+                              {ev.modeloDispositivo
+                                ? `${ev.modeloDispositivo}${ev.numeroSerieDispositivo ? ` · SN ${ev.numeroSerieDispositivo}` : ""}`
+                                : "Marcaje validado en checador físico"}
+                            </p>
                           </div>
-                        ) : ev.metodoRegistro === "MANUAL" ? (
+                        ) : clasificarOrigenMarcaje(ev).codigo === "MANUAL" ? (
                           <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-2.5 text-[11px] space-y-1">
                             <div className="flex items-center gap-1 font-semibold text-amber-900">
                               <Edit3 className="h-3 w-3 text-amber-600" />

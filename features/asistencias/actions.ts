@@ -22,6 +22,7 @@ import {
   obtenerMinutosDelDiaMerida,
 } from "@/lib/utils/fechas-laborales";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
+import { extraerMetadatosOrigenAsistencia } from "@/lib/asistencias/origen-marcaje";
 
 export type { ResumenSemanalLFT };
 
@@ -142,13 +143,12 @@ export async function obtenerAsistenciasPeriodo(filtros: {
         });
       }
 
-      const meta = raw.metadatos_origen as any;
+      const metaOrigen = extraerMetadatosOrigenAsistencia(raw.metadatos_origen, raw.justificacion);
       agrupado.get(key)!.eventos.push({
         tipoEvento: raw.tipo_evento_original,
         fechaHora: raw.fecha_hora,
         metodoRegistro: raw.metodo_registro,
-        fotoUrl: meta?.foto_verificacion || null,
-        motivoAjuste: meta?.motivo_ajuste || raw.justificacion || null,
+        ...metaOrigen,
       });
     }
 
