@@ -519,11 +519,13 @@ describe("F2 / F2.2 — Vinculaciones biométricas: validación literal, SQL y e
       "utf8"
     );
 
-    // Las Server Actions no deben escribir en registros_auditoria fuera de transacción ni absorber errores con try/catch
+    // Las Server Actions de vinculaciones (F2) no deben escribir en registros_auditoria fuera de transacción ni absorber errores con try/catch
+    const finBloqueF2 = actionsSrc.indexOf("// F7.4a — Acciones administrativas");
+    const bloqueVinculaciones = finBloqueF2 > 0 ? actionsSrc.slice(0, finBloqueF2) : actionsSrc;
     assert.equal(
-      actionsSrc.includes("registros_auditoria"),
+      bloqueVinculaciones.includes("registros_auditoria"),
       false,
-      "actions.ts no debe realizar escrituras no atómicas a registros_auditoria"
+      "Las acciones de vinculaciones en actions.ts no deben realizar escrituras no atómicas a registros_auditoria"
     );
     assert.equal(
       actionsSrc.includes("registrarAuditoriaVinculacion"),
@@ -943,15 +945,23 @@ describe("F2 / F2.2 — Vinculaciones biométricas: validación literal, SQL y e
 
     assert.equal(src.startsWith('"use server";'), true);
     assert.equal(sinComentarios.includes("token_hash"), false);
-    assert.equal(src.includes("proyectar_evento_biometrico"), false);
     assert.equal(src.includes("ingestar_evento_biometrico_crudo"), false);
     assert.equal(src.includes('.from("empleados")\n    .update'), false);
     assert.equal(src.includes('.from("asistencias")'), false);
+
+    // Ninguna acción de vinculaciones (F2) invoca T2 ni resolución de eventos
+    const finBloqueVinculaciones = src.indexOf("// F7.4a — Acciones administrativas");
+    const bloqueF2 = finBloqueVinculaciones > 0 ? src.slice(0, finBloqueVinculaciones) : src;
+    assert.equal(bloqueF2.includes("proyectar_evento_biometrico"), false);
+    assert.equal(bloqueF2.includes("resolver_evento_biometrico_admin"), false);
 
     for (const fnName of [
       "crearVinculacionBiometrica",
       "desactivarVinculacionBiometrica",
       "reemplazarVinculacionBiometrica",
+      "consultarEventosBiometricosPendientes",
+      "reprocesarEventosBiometricos",
+      "resolverEventoBiometricoAdmin",
     ]) {
       const idx = src.indexOf(`export async function ${fnName}`);
       assert.notEqual(idx, -1, `Falta exportar ${fnName}`);

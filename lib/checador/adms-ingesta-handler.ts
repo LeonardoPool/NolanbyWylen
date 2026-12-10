@@ -34,6 +34,30 @@ export type IngestaRpcInvoker = (
   payload: AdmsIngestaPayload
 ) => Promise<{ data: IngestaRpcRow | null; error: IngestaRpcError | null }>;
 
+export interface ProyectarRpcRow {
+  resultado: string;
+  estado_procesamiento: string;
+  asistencia_id: string | null;
+  motivo: string | null;
+}
+
+export interface ProyectarRpcError {
+  code?: string;
+  message: string;
+}
+
+export type ProyectarRpcInvoker = (
+  eventoId: string
+) => Promise<{ data: ProyectarRpcRow | null; error: ProyectarRpcError | null }>;
+
+/**
+ * Determina si la autoproyección T2 tras una ingesta T1 exitosa está habilitada.
+ * Política estricta fail-closed: desactivada por defecto salvo igualdad exacta con `"true"`.
+ */
+export function esAutoProyeccionT2Habilitada(env: RuntimeEnv = process.env): boolean {
+  return env.ADMS_T2_AUTO_PROJECT_ENABLED === "true";
+}
+
 export interface AdmsStructuredLogEntry {
   event: "adms_ingesta";
   timestamp: string;
@@ -60,6 +84,10 @@ export interface AdmsStructuredLogEntry {
   reason_internal?: string;
   pg_code?: string;
   fields?: string[];
+  t2_enabled?: boolean;
+  t2_outcome?: string;
+  t2_pg_code?: string;
+  t2_reason_internal?: string;
 }
 
 export type AdmsLogFn = (
@@ -70,6 +98,7 @@ export type AdmsLogFn = (
 export interface AdmsIngestaDeps {
   lookupDevice?: DeviceLookupFn;
   invokeIngestaRpc?: IngestaRpcInvoker;
+  invokeProyectarRpc?: ProyectarRpcInvoker;
   nowMs?: () => number;
   env?: RuntimeEnv;
   log?: AdmsLogFn;
@@ -103,6 +132,14 @@ function sanitizarSnParaLog(sn: string | null): string | null {
     return null;
   }
   return sn.replace(/[\r\n\t]/g, "").slice(0, 100);
+}
+
+function sanitizarCodigoParaLog(code: string | undefined): string | undefined {
+  if (!code) {
+    return undefined;
+  }
+  const limpio = code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+  return limpio.length > 0 ? limpio : undefined;
 }
 
 function respuestaJson(status: number, body: Record<string, unknown>): Response {
@@ -200,10 +237,64 @@ async function defaultInvokeIngestaRpc(
   }
 }
 
+async function defaultInvokeProyectarRpc(
+  eventoId: string
+): ReturnType<ProyectarRpcInvoker> {
+  try {
+    const adminClient = createAdminClient();
+    const { data, error } = await adminClient.rpc("proyectar_evento_biometrico", {
+      p_evento_id: eventoId,
+      p_permitir_reproceso_config: false,
+    });
+
+    if (error) {
+      return {
+        data: null,
+        error: {
+          code: error.code,
+          message: error.message,
+        },
+      };
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || !row.resultado || !row.estado_procesamiento) {
+      return {
+        data: null,
+        error: {
+          code: "EMPTY_T2_RPC_RESPONSE",
+          message: "La RPC T2 no devolvió fila de resultado",
+        },
+      };
+    }
+
+    return {
+      data: {
+        resultado: row.resultado,
+        estado_procesamiento: row.estado_procesamiento,
+        asistencia_id: row.asistencia_id ?? null,
+        motivo: row.motivo ?? null,
+      },
+      error: null,
+    };
+  } catch {
+    return {
+      data: null,
+      error: {
+        code: "T2_RPC_TRANSPORT_ERROR",
+        message: "Error de transporte al invocar RPC T2",
+      },
+    };
+  }
+}
+
 /**
  * Procesa una solicitud POST /api/checador/adms/ingesta.
- * Invoca exclusivamente T1 (`public.ingestar_evento_biometrico_crudo`);
- * jamás ejecuta T2 (`proyectar_evento_biometrico`) ni modifica asistencias.
+ * 1) Persiste siempre el evento crudo mediante T1 (`public.ingestar_evento_biometrico_crudo`).
+ * 2) Únicamente si `ADMS_T2_AUTO_PROJECT_ENABLED === "true"`, invoca T2
+ *    (`public.proyectar_evento_biometrico`) en una transacción independiente.
+ * 3) Cualquier error en T2 queda aislado y registrado sin convertir en error
+ *    una recepción T1 exitosa ni duplicar eventos/asistencias.
  */
 export async function procesarIngestaAdms(
   request: Request,
@@ -215,6 +306,7 @@ export async function procesarIngestaAdms(
   const log = deps.log ?? defaultLog;
   const lookupDevice = deps.lookupDevice ?? defaultLookupDevice;
   const invokeIngestaRpc = deps.invokeIngestaRpc ?? defaultInvokeIngestaRpc;
+  const invokeProyectarRpc = deps.invokeProyectarRpc ?? defaultInvokeProyectarRpc;
   const maxPayloadBytes = deps.maxPayloadBytes ?? ADMS_MAX_PAYLOAD_BYTES;
   const maxTimestampDriftSeconds =
     deps.maxTimestampDriftSeconds ?? ADMS_MAX_TIMESTAMP_DRIFT_SECONDS;
@@ -513,22 +605,89 @@ export async function procesarIngestaAdms(
   }
 
   const row = rpcResult.data;
+  const baseOutcome = row.fue_reintento ? "RETRY_IDEMPOTENT" : "OK";
+
+  // 11. Compuerta estricta para T2 (transacción independiente, desactivada por defecto)
+  if (!esAutoProyeccionT2Habilitada(env)) {
+    emitLog("info", {
+      outcome: baseOutcome,
+      status_code: 200,
+      device_sn: sanitizarSnParaLog(authHeaders.deviceSn),
+      origin_event_uuid: payload.p_origen_event_uuid,
+      evento_id: row.evento_id,
+      estado_procesamiento: row.estado_procesamiento,
+    });
+
+    return respuestaJson(200, {
+      ok: true,
+      evento_id: row.evento_id,
+      estado_procesamiento: row.estado_procesamiento,
+      asistencia_id: row.asistencia_id,
+      fue_reintento: row.fue_reintento,
+    });
+  }
+
+  // Flag ADMS_T2_AUTO_PROJECT_ENABLED === "true": ejecutar T2 sin reintentos automáticos
+  // y aislando totalmente fallos para jamás revertir ni fallar la respuesta HTTP de T1.
+  let t2Result: { data: ProyectarRpcRow | null; error: ProyectarRpcError | null };
+  try {
+    t2Result = await invokeProyectarRpc(row.evento_id);
+  } catch {
+    t2Result = {
+      data: null,
+      error: {
+        code: "T2_UNEXPECTED_EXCEPTION",
+        message: "Excepción inesperada al ejecutar RPC T2",
+      },
+    };
+  }
+
+  if (t2Result.error || !t2Result.data) {
+    emitLog("error", {
+      outcome: baseOutcome,
+      status_code: 200,
+      device_sn: sanitizarSnParaLog(authHeaders.deviceSn),
+      origin_event_uuid: payload.p_origen_event_uuid,
+      evento_id: row.evento_id,
+      estado_procesamiento: row.estado_procesamiento,
+      t2_enabled: true,
+      t2_outcome: "T2_ERROR",
+      t2_pg_code: sanitizarCodigoParaLog(t2Result.error?.code),
+      t2_reason_internal: "T2_PROJECTION_FAILED_ISOLATED",
+    });
+
+    return respuestaJson(200, {
+      ok: true,
+      evento_id: row.evento_id,
+      estado_procesamiento: row.estado_procesamiento,
+      asistencia_id: row.asistencia_id,
+      fue_reintento: row.fue_reintento,
+      t2_ejecutado: true,
+      t2_resultado: "T2_ERROR",
+    });
+  }
+
+  const t2Row = t2Result.data;
 
   emitLog("info", {
-    outcome: row.fue_reintento ? "RETRY_IDEMPOTENT" : "OK",
+    outcome: baseOutcome,
     status_code: 200,
     device_sn: sanitizarSnParaLog(authHeaders.deviceSn),
     origin_event_uuid: payload.p_origen_event_uuid,
     evento_id: row.evento_id,
-    estado_procesamiento: row.estado_procesamiento,
+    estado_procesamiento: t2Row.estado_procesamiento,
+    t2_enabled: true,
+    t2_outcome: t2Row.resultado,
   });
 
   return respuestaJson(200, {
     ok: true,
     evento_id: row.evento_id,
-    estado_procesamiento: row.estado_procesamiento,
-    asistencia_id: row.asistencia_id,
+    estado_procesamiento: t2Row.estado_procesamiento,
+    asistencia_id: t2Row.asistencia_id,
     fue_reintento: row.fue_reintento,
+    t2_ejecutado: true,
+    t2_resultado: t2Row.resultado,
   });
 }
 

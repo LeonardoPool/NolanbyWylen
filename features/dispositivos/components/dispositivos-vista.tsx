@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/card";
 import { VincularDialog } from "./vincular-dialog";
 import { BajaReemplazoDialog } from "./baja-reemplazo-dialog";
+import { BandejaEventosBiometricos } from "./bandeja-eventos-biometricos";
 import type {
   EstadoModuloDispositivos,
   VinculacionBiometricaDetalle,
@@ -734,6 +735,9 @@ export function DispositivosVista({ estadoInicial }: DispositivosVistaProps) {
           )}
         </CardContent>
       </Card>
+
+      {/* Bandeja de eventos biométricos pendientes (F7.4b) */}
+      <BandejaEventosBiometricos dispositivos={dispositivos} />
 
       {/* Modales */}
       <VincularDialog

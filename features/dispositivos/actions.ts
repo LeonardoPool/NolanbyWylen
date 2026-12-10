@@ -1,5 +1,6 @@
 "use server";
 
+import { isIP } from "node:net";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -11,7 +12,22 @@ import {
   type DesactivarVinculacionBiometricaInput,
   type ReemplazarVinculacionBiometricaInput,
 } from "@/lib/validaciones/vinculaciones-biometricas.schema";
-import type { Database } from "@/types/database.types";
+import {
+  ESTADOS_EVENTO_INTERVENCION,
+  consultarEventosBiometricosSchema,
+  normalizarFechaFiltroFin,
+  normalizarFechaFiltroInicio,
+  reprocesarEventosBiometricosSchema,
+  resolverEventoBiometricoAdminSchema,
+  type ConsultarEventosBiometricosInput,
+  type ReprocesarEventosBiometricosInput,
+  type ResolverEventoBiometricoAdminInput,
+} from "@/lib/validaciones/eventos-biometricos.schema";
+import type {
+  Database,
+  EstadoInterpretadoEventoBiometrico,
+  EstadoProcesamientoEventoBiometrico,
+} from "@/types/database.types";
 
 export type RolUsuario = Database["public"]["Tables"]["perfiles"]["Row"]["rol"];
 
@@ -651,5 +667,771 @@ export async function reemplazarVinculacionBiometrica(
     vinculacionAnteriorId: fila.vinculacion_anterior_id,
     vinculacionId: fila.nueva_vinculacion_id,
     message: `Vinculación reemplazada correctamente por PIN literal "${nuevoCodigoBiometrico}" conservando el historial anterior.`,
+  };
+}
+
+// =============================================================================
+// F7.4a — Acciones administrativas de eventos biométricos (T1/T2)
+// =============================================================================
+
+export interface EventoBiometricoAdminItem {
+  id: string;
+  origen_event_uuid: string;
+  dispositivo_id: string | null;
+  numero_serie: string;
+  codigo_biometrico_recibido: string | null;
+  codigo_estado_original: string | null;
+  estado_interpretado: EstadoInterpretadoEventoBiometrico;
+  fecha_hora_dispositivo: string | null;
+  fecha_hora_utc: string | null;
+  zona_horaria_referencia: string;
+  recibido_en_receptor_utc: string;
+  recibido_en_nolan_utc: string;
+  es_duplicado_probable: boolean;
+  duplicado_de_evento_id: string | null;
+  empleado_id: string | null;
+  vinculacion_biometrica_id: string | null;
+  estado_procesamiento: EstadoProcesamientoEventoBiometrico;
+  motivo_revision: string | null;
+  procesado_en: string | null;
+  revisado_por_perfil_id: string | null;
+  asistencia_id: string | null;
+  dispositivo: {
+    id: string;
+    identificador_serie: string;
+    nombre: string;
+    modelo: string;
+    activo: boolean;
+  } | null;
+  empleado: {
+    id: string;
+    numero_empleado: string;
+    nombre: string;
+    apellidos: string;
+    activo: boolean;
+  } | null;
+}
+
+export interface ConsultaEventosBiometricosResult {
+  success: boolean;
+  migracionPendiente: boolean;
+  eventos: EventoBiometricoAdminItem[];
+  total: number;
+  pagina: number;
+  tamanoPagina: number;
+  totalPaginas: number;
+  error?: string;
+}
+
+export interface ResultadoReprocesoEventoItem {
+  eventoId: string;
+  procesado: boolean;
+  omitido: boolean;
+  resultado: string;
+  estadoProcesamiento: EstadoProcesamientoEventoBiometrico | null;
+  asistenciaId: string | null;
+  motivo: string | null;
+}
+
+export interface ReprocesarEventosBiometricosResult {
+  success: boolean;
+  actorPerfilId?: string;
+  resumen?: {
+    totalSolicitados: number;
+    procesados: number;
+    proyectados: number;
+    pendientesRevision: number;
+    pendientesConfiguracion: number;
+    precorte: number;
+    omitidos: number;
+    errores: number;
+  };
+  resultados?: ResultadoReprocesoEventoItem[];
+  error?: string;
+}
+
+export interface ResolverEventoBiometricoAdminResult {
+  success: boolean;
+  eventoId?: string;
+  resultado?: string;
+  estadoProcesamiento?: EstadoProcesamientoEventoBiometrico;
+  asistenciaId?: string | null;
+  revisadoPorPerfilId?: string;
+  message?: string;
+  error?: string;
+}
+
+const ESTADOS_TERMINALES_EVENTO = new Set<EstadoProcesamientoEventoBiometrico>([
+  "PROYECTADO",
+  "PRUEBA_PRECORTE",
+  "DESCARTADO_DUPLICADO",
+  "RECHAZADO",
+]);
+
+function esErrorMigracionT2Pendiente(
+  error: { code?: string; message?: string } | null
+): boolean {
+  if (!error) return false;
+  const code = error.code ?? "";
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    code === "42703" ||
+    code === "42P01" ||
+    code === "PGRST204" ||
+    code === "PGRST205" ||
+    code === "PGRST202" ||
+    code === "42883" ||
+    (msg.includes("vinculacion_biometrica_id") && msg.includes("does not exist")) ||
+    (msg.includes("proyectar_evento_biometrico") && msg.includes("does not exist")) ||
+    (msg.includes("resolver_evento_biometrico_admin") && msg.includes("does not exist")) ||
+    msg.includes("could not find the function") ||
+    msg.includes("could not find the column")
+  );
+}
+
+function mapearErrorEventoBiometricoPostgres(error: {
+  code?: string;
+  message?: string;
+}): string {
+  const msg = error.message ?? "";
+
+  if (msg.includes("PERMISO_DENEGADO")) {
+    return "Permisos administrativos insuficientes para ejecutar esta operación.";
+  }
+  if (msg.includes("MOTIVO_OBLIGATORIO")) {
+    return "El motivo de resolución es obligatorio y debe tener al menos 5 caracteres.";
+  }
+  if (msg.includes("ACCION_INVALIDA")) {
+    return "La acción de resolución indicada no es válida.";
+  }
+  if (msg.includes("EVENTO_NO_ENCONTRADO")) {
+    return "El evento biométrico solicitado no existe.";
+  }
+  if (msg.includes("ESTADO_NO_RESOLUBLE")) {
+    return "El evento no se encuentra en estado PENDIENTE_REVISION y no puede resolverse manualmente.";
+  }
+  if (msg.includes("PRECORTE_NO_PROYECTABLE") || msg.includes("EVENTO_PRECORTE_NO_PROYECTABLE")) {
+    return "Los eventos históricos o de precorte están protegidos y no pueden proyectarse a asistencias.";
+  }
+  if (msg.includes("DISPOSITIVO_NO_ASOCIADO_NO_PROYECTABLE")) {
+    return "El evento no tiene un dispositivo biométrico registrado asociado.";
+  }
+  if (msg.includes("DISPOSITIVO_INACTIVO_NO_PROYECTABLE")) {
+    return "El dispositivo asociado está inactivo o no existe; no se puede proyectar el evento.";
+  }
+  if (msg.includes("DISPOSITIVO_SIN_INICIO_OPERACION")) {
+    return "El dispositivo permanece en modo solo-ledger (sin fecha de inicio operativo) y no permite proyectar asistencias.";
+  }
+  if (msg.includes("EMPLEADO_REQUERIDO")) {
+    return "Debes seleccionar un empleado válido para aprobar la proyección del evento.";
+  }
+  if (msg.includes("EMPLEADO_NO_ENCONTRADO")) {
+    return "El empleado seleccionado no existe.";
+  }
+  if (msg.includes("EMPLEADO_INACTIVO_NO_PROYECTABLE")) {
+    return "No se puede proyectar un evento hacia un empleado inactivo.";
+  }
+  if (msg.includes("TIPO_EVENTO_INVALIDO")) {
+    return "El tipo de evento biométrico no es válido para proyectar (especifica ENTRADA, SALIDA, INICIO_DESCANSO o FIN_DESCANSO).";
+  }
+  if (msg.includes("FECHA_UTC_REQUERIDA") || msg.includes("FECHA_FUTURA_NO_PROYECTABLE")) {
+    return "La fecha/hora del evento no es válida para proyección.";
+  }
+  if (msg.includes("INCONSISTENCIA_ASISTENCIA_EXISTENTE")) {
+    return "Conflicto de integridad con una asistencia previamente registrada para este evento.";
+  }
+  if (msg.includes("DIRECCION_IP_INVALIDA")) {
+    return "No se pudo validar la dirección IP de auditoría de la solicitud.";
+  }
+  if (esErrorMigracionT2Pendiente(error)) {
+    return "La migración T2 de eventos biométricos aún no ha sido aplicada en Supabase.";
+  }
+
+  return "No se pudo completar la operación sobre el evento biométrico. Intenta de nuevo.";
+}
+
+async function obtenerIpClienteAdminSegura(): Promise<string | null> {
+  try {
+    const nextHeaders = await import("next/headers");
+    const hdrs = await nextHeaders.headers();
+    const xff = hdrs.get("x-forwarded-for");
+    const xRealIp = hdrs.get("x-real-ip");
+    const rawCandidate = (xff ? xff.split(",")[0] : xRealIp)?.trim() ?? "";
+    if (!rawCandidate || rawCandidate.includes("/") || rawCandidate.length > 45) {
+      return null;
+    }
+    return isIP(rawCandidate) !== 0 ? rawCandidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Consulta paginada de eventos biométricos que requieren intervención administrativa
+ * (`RECIBIDO`, `ERROR_PROCESAMIENTO`, `PENDIENTE_REVISION`, `PENDIENTE_CONFIGURACION`).
+ * - Exige rol ADMINISTRADOR antes de instanciar `service_role`.
+ * - Preserva el filtro de PIN exactamente como cadena literal (`"1"`, `"01"`, `"001"`).
+ * - Jamás expone `token_hash` ni realiza fallback hacia `empleados.codigo_biometrico`.
+ */
+export async function consultarEventosBiometricosPendientes(
+  input?: ConsultarEventosBiometricosInput
+): Promise<ConsultaEventosBiometricosResult> {
+  const auth = await verificarAdministrador();
+  if (!auth.ok) {
+    return {
+      success: false,
+      migracionPendiente: false,
+      eventos: [],
+      total: 0,
+      pagina: 1,
+      tamanoPagina: 25,
+      totalPaginas: 0,
+      error: auth.error,
+    };
+  }
+
+  const parsed = consultarEventosBiometricosSchema.safeParse(input ?? {});
+  if (!parsed.success) {
+    return {
+      success: false,
+      migracionPendiente: false,
+      eventos: [],
+      total: 0,
+      pagina: 1,
+      tamanoPagina: 25,
+      totalPaginas: 0,
+      error: parsed.error.issues[0]?.message || "Verifica los filtros de consulta de eventos.",
+    };
+  }
+
+  const { pagina, tamanoPagina, dispositivoId, codigoBiometrico, fechaDesde, fechaHasta } =
+    parsed.data;
+  const estadosConsulta =
+    parsed.data.estados && parsed.data.estados.length > 0
+      ? parsed.data.estados
+      : [...ESTADOS_EVENTO_INTERVENCION];
+
+  const desde = (pagina - 1) * tamanoPagina;
+  const hasta = desde + tamanoPagina - 1;
+
+  const adminClient = createAdminClient();
+  let query = adminClient
+    .from("eventos_biometricos_crudos")
+    .select(
+      "id, origen_event_uuid, dispositivo_id, numero_serie, codigo_biometrico_recibido, codigo_estado_original, estado_interpretado, fecha_hora_dispositivo, fecha_hora_utc, zona_horaria_referencia, recibido_en_receptor_utc, recibido_en_nolan_utc, es_duplicado_probable, duplicado_de_evento_id, empleado_id, vinculacion_biometrica_id, estado_procesamiento, motivo_revision, procesado_en, revisado_por_perfil_id, asistencia_id",
+      { count: "exact" }
+    )
+    .in("estado_procesamiento", estadosConsulta);
+
+  if (dispositivoId) {
+    query = query.eq("dispositivo_id", dispositivoId);
+  }
+  if (codigoBiometrico !== null) {
+    query = query.eq("codigo_biometrico_recibido", codigoBiometrico);
+  }
+  if (fechaDesde) {
+    query = query.gte("recibido_en_nolan_utc", normalizarFechaFiltroInicio(fechaDesde));
+  }
+  if (fechaHasta) {
+    query = query.lte("recibido_en_nolan_utc", normalizarFechaFiltroFin(fechaHasta));
+  }
+
+  const { data: filas, error: queryError, count } = await query
+    .order("recibido_en_nolan_utc", { ascending: false })
+    .range(desde, hasta);
+
+  if (queryError) {
+    const migracionPendiente = esErrorMigracionT2Pendiente(queryError);
+    return {
+      success: false,
+      migracionPendiente,
+      eventos: [],
+      total: 0,
+      pagina,
+      tamanoPagina,
+      totalPaginas: 0,
+      error: migracionPendiente
+        ? "La migración T2 de eventos biométricos aún no ha sido aplicada en Supabase."
+        : "No se pudieron consultar los eventos biométricos pendientes. Intenta de nuevo.",
+    };
+  }
+
+  const eventosRaw = filas ?? [];
+  const dispositivoIds = Array.from(
+    new Set(
+      eventosRaw
+        .map((e) => e.dispositivo_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  );
+  const empleadoIds = Array.from(
+    new Set(
+      eventosRaw
+        .map((e) => e.empleado_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  );
+
+  const [dispRes, empRes] = await Promise.all([
+    dispositivoIds.length > 0
+      ? adminClient
+          .from("dispositivos")
+          .select("id, identificador_serie, nombre, modelo, activo")
+          .in("id", dispositivoIds)
+      : Promise.resolve({ data: [], error: null }),
+    empleadoIds.length > 0
+      ? adminClient
+          .from("empleados")
+          .select("id, numero_empleado, nombre, apellidos, activo")
+          .in("id", empleadoIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  if (dispRes.error || empRes.error) {
+    return {
+      success: false,
+      migracionPendiente: false,
+      eventos: [],
+      total: 0,
+      pagina,
+      tamanoPagina,
+      totalPaginas: 0,
+      error: "No se pudieron cargar los catálogos asociados a los eventos biométricos.",
+    };
+  }
+
+  const mapaDispositivos = new Map((dispRes.data ?? []).map((d) => [d.id, d]));
+  const mapaEmpleados = new Map((empRes.data ?? []).map((e) => [e.id, e]));
+
+  const eventos: EventoBiometricoAdminItem[] = eventosRaw.map((ev) => ({
+    ...ev,
+    dispositivo: ev.dispositivo_id ? (mapaDispositivos.get(ev.dispositivo_id) ?? null) : null,
+    empleado: ev.empleado_id ? (mapaEmpleados.get(ev.empleado_id) ?? null) : null,
+  }));
+
+  const total = typeof count === "number" ? count : eventos.length;
+  const totalPaginas = total === 0 ? 0 : Math.ceil(total / tamanoPagina);
+
+  return {
+    success: true,
+    migracionPendiente: false,
+    eventos,
+    total,
+    pagina,
+    tamanoPagina,
+    totalPaginas,
+  };
+}
+
+/**
+ * Reprocesamiento administrativo explícito y acotado (máximo 50 eventos por operación).
+ * - Valida administrador antes de instanciar `service_role`.
+ * - Jamás reprocesa eventos ya proyectados, terminales, en revisión manual ni exclusiones históricas.
+ * - Delega la proyección exclusivamente a `public.proyectar_evento_biometrico` (T2) sin omitir
+ *   ninguna regla de vinculación, dispositivo, precorte, tolerancias ni debounce.
+ * - Registra el actor administrativo y resumen de ejecución en `public.registros_auditoria`.
+ */
+export async function reprocesarEventosBiometricos(
+  input: ReprocesarEventosBiometricosInput
+): Promise<ReprocesarEventosBiometricosResult> {
+  const auth = await verificarAdministrador();
+  if (!auth.ok) {
+    return { success: false, error: auth.error };
+  }
+
+  const parsed = reprocesarEventosBiometricosSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error:
+        parsed.error.issues[0]?.message ||
+        "Verifica los identificadores de eventos a reprocesar.",
+    };
+  }
+
+  const uniqueIds = Array.from(new Set(parsed.data.eventoIds));
+  const permitirReprocesoConfig = parsed.data.permitirReprocesoConfig;
+  const adminClient = createAdminClient();
+
+  const { data: eventosExistentes, error: fetchError } = await adminClient
+    .from("eventos_biometricos_crudos")
+    .select(
+      "id, origen_event_uuid, clave_marcaje, estado_procesamiento, asistencia_id, dispositivo_id, codigo_biometrico_recibido"
+    )
+    .in("id", uniqueIds);
+
+  if (fetchError) {
+    return {
+      success: false,
+      error: mapearErrorEventoBiometricoPostgres(fetchError),
+    };
+  }
+
+  const mapaEventos = new Map((eventosExistentes ?? []).map((e) => [e.id, e]));
+
+  // Defensa en profundidad: consultar catálogo explícito de exclusiones históricas/precorte
+  const uuidsConsultar = Array.from(
+    new Set((eventosExistentes ?? []).map((e) => e.origen_event_uuid))
+  );
+  const clavesConsultar = Array.from(
+    new Set(
+      (eventosExistentes ?? [])
+        .map((e) => e.clave_marcaje)
+        .filter((c): c is string => typeof c === "string" && c.length > 0)
+    )
+  );
+
+  const [precorteUuidRes, precorteClaveRes] = await Promise.all([
+    uuidsConsultar.length > 0
+      ? adminClient
+          .from("eventos_biometricos_precorte_conocidos")
+          .select("origen_event_uuid, clave_marcaje")
+          .in("origen_event_uuid", uuidsConsultar)
+      : Promise.resolve({ data: [], error: null }),
+    clavesConsultar.length > 0
+      ? adminClient
+          .from("eventos_biometricos_precorte_conocidos")
+          .select("origen_event_uuid, clave_marcaje")
+          .in("clave_marcaje", clavesConsultar)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  if (precorteUuidRes.error || precorteClaveRes.error) {
+    return {
+      success: false,
+      error: "No se pudo verificar el catálogo de exclusiones históricas antes de reprocesar.",
+    };
+  }
+
+  const precorteUuids = new Set(
+    [...(precorteUuidRes.data ?? []), ...(precorteClaveRes.data ?? [])].map(
+      (p) => p.origen_event_uuid
+    )
+  );
+  const precorteClaves = new Set(
+    [...(precorteUuidRes.data ?? []), ...(precorteClaveRes.data ?? [])].map(
+      (p) => p.clave_marcaje
+    )
+  );
+
+  const resultados: ResultadoReprocesoEventoItem[] = [];
+  let procesados = 0;
+  let proyectados = 0;
+  let pendientesRevision = 0;
+  let pendientesConfiguracion = 0;
+  let precorte = 0;
+  let omitidos = 0;
+  let errores = 0;
+
+  for (const eventoId of uniqueIds) {
+    const ev = mapaEventos.get(eventoId);
+    if (!ev) {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "NO_ENCONTRADO",
+        estadoProcesamiento: null,
+        asistenciaId: null,
+        motivo: "El evento biométrico no existe.",
+      });
+      continue;
+    }
+
+    if (ev.estado_procesamiento === "PROYECTADO" || ev.asistencia_id !== null) {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "OMITIDO_YA_PROYECTADO",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: ev.asistencia_id,
+        motivo: "El evento ya fue proyectado anteriormente; no se reprocesa.",
+      });
+      continue;
+    }
+
+    if (ESTADOS_TERMINALES_EVENTO.has(ev.estado_procesamiento)) {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "OMITIDO_ESTADO_TERMINAL",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo: `El evento se encuentra en estado terminal protegido (${ev.estado_procesamiento}).`,
+      });
+      continue;
+    }
+
+    if (
+      precorteUuids.has(ev.origen_event_uuid) ||
+      (ev.clave_marcaje !== null && precorteClaves.has(ev.clave_marcaje))
+    ) {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "OMITIDO_EXCLUSION_HISTORICA",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo: "El evento pertenece al catálogo de exclusiones históricas/precorte y no se reprocesa.",
+      });
+      continue;
+    }
+
+    if (ev.estado_procesamiento === "PENDIENTE_REVISION") {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "OMITIDO_REQUIERE_RESOLUCION_ADMIN",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo:
+          "El evento está en PENDIENTE_REVISION y requiere resolución administrativa explícita.",
+      });
+      continue;
+    }
+
+    if (ev.estado_procesamiento === "PENDIENTE_CONFIGURACION" && !permitirReprocesoConfig) {
+      omitidos += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: true,
+        resultado: "OMITIDO_PENDIENTE_CONFIGURACION",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo:
+          "El evento requiere habilitar explícitamente el reproceso de configuración tras calibrar el dispositivo.",
+      });
+      continue;
+    }
+
+    const { data: rpcData, error: rpcError } = await adminClient.rpc(
+      "proyectar_evento_biometrico",
+      {
+        p_evento_id: eventoId,
+        p_permitir_reproceso_config: permitirReprocesoConfig,
+      }
+    );
+
+    if (rpcError) {
+      errores += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: false,
+        resultado: "ERROR_REPROCESO",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo: mapearErrorEventoBiometricoPostgres(rpcError),
+      });
+      continue;
+    }
+
+    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    if (!row) {
+      errores += 1;
+      resultados.push({
+        eventoId,
+        procesado: false,
+        omitido: false,
+        resultado: "ERROR_RESPUESTA_VACIA",
+        estadoProcesamiento: ev.estado_procesamiento,
+        asistenciaId: null,
+        motivo: "La RPC T2 no devolvió confirmación para el evento.",
+      });
+      continue;
+    }
+
+    procesados += 1;
+    if (row.estado_procesamiento === "PROYECTADO") {
+      proyectados += 1;
+    } else if (row.estado_procesamiento === "PENDIENTE_REVISION") {
+      pendientesRevision += 1;
+    } else if (row.estado_procesamiento === "PENDIENTE_CONFIGURACION") {
+      pendientesConfiguracion += 1;
+    } else if (row.estado_procesamiento === "PRUEBA_PRECORTE") {
+      precorte += 1;
+    }
+
+    resultados.push({
+      eventoId,
+      procesado: true,
+      omitido: false,
+      resultado: row.resultado,
+      estadoProcesamiento: row.estado_procesamiento,
+      asistenciaId: row.asistencia_id ?? null,
+      motivo: row.motivo ?? null,
+    });
+  }
+
+  const resumen = {
+    totalSolicitados: uniqueIds.length,
+    procesados,
+    proyectados,
+    pendientesRevision,
+    pendientesConfiguracion,
+    precorte,
+    omitidos,
+    errores,
+  };
+
+  const ipAdmin = await obtenerIpClienteAdminSegura();
+  const { error: auditBatchError } = await adminClient.from("registros_auditoria").insert({
+    perfil_id: auth.userId,
+    accion: "BIOMETRIA_REPROCESO_ADMIN_LOTE",
+    tabla_afectada: "eventos_biometricos_crudos",
+    registro_afectado_id: uniqueIds.length === 1 ? uniqueIds[0] : null,
+    valores_previos: null,
+    valores_nuevos: {
+      ...resumen,
+      permitir_reproceso_config: permitirReprocesoConfig,
+      evento_ids: uniqueIds,
+    },
+    direccion_ip: ipAdmin,
+  });
+
+  if (procesados > 0) {
+    revalidatePath("/dispositivos");
+    revalidatePath("/asistencias");
+  }
+
+  if (auditBatchError) {
+    return {
+      success: false,
+      actorPerfilId: auth.userId,
+      resumen,
+      resultados,
+      error:
+        "El reprocesamiento concluyó, pero falló el registro de auditoría administrativa del lote.",
+    };
+  }
+
+  return {
+    success: true,
+    actorPerfilId: auth.userId,
+    resumen,
+    resultados,
+  };
+}
+
+/**
+ * Ejecuta la resolución administrativa auditada de un evento en `PENDIENTE_REVISION`
+ * mediante `public.resolver_evento_biometrico_admin`.
+ * - La identidad del administrador se obtiene siempre del servidor (`verificarAdministrador()`).
+ * - Exige motivo obligatorio (>= 5 caracteres) y jamás crea vinculaciones biométricas automáticas.
+ */
+export async function resolverEventoBiometricoAdmin(
+  input: ResolverEventoBiometricoAdminInput
+): Promise<ResolverEventoBiometricoAdminResult> {
+  const auth = await verificarAdministrador();
+  if (!auth.ok) {
+    return { success: false, error: auth.error };
+  }
+
+  const parsed = resolverEventoBiometricoAdminSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error:
+        parsed.error.issues[0]?.message ||
+        "Verifica los datos de resolución administrativa del evento.",
+    };
+  }
+
+  const { eventoId, accion, motivo, empleadoOverrideId, tipoEventoOverride } = parsed.data;
+  const adminClient = createAdminClient();
+
+  const { data: eventoPrevio, error: fetchError } = await adminClient
+    .from("eventos_biometricos_crudos")
+    .select("id, estado_procesamiento, empleado_id")
+    .eq("id", eventoId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return {
+      success: false,
+      error: mapearErrorEventoBiometricoPostgres(fetchError),
+    };
+  }
+
+  if (!eventoPrevio) {
+    return {
+      success: false,
+      error: "El evento biométrico solicitado no existe.",
+    };
+  }
+
+  if (eventoPrevio.estado_procesamiento !== "PENDIENTE_REVISION") {
+    return {
+      success: false,
+      error: `El evento se encuentra en estado ${eventoPrevio.estado_procesamiento} y no admite resolución manual.`,
+    };
+  }
+
+  if (accion === "APROBAR_PROYECCION" && !empleadoOverrideId && !eventoPrevio.empleado_id) {
+    return {
+      success: false,
+      error:
+        "Debes especificar el empleado al que corresponde el evento para aprobar su proyección.",
+    };
+  }
+
+  const ipAdmin = await obtenerIpClienteAdminSegura();
+
+  const { data, error: rpcError } = await adminClient.rpc(
+    "resolver_evento_biometrico_admin",
+    {
+      p_evento_id: eventoId,
+      p_perfil_admin_id: auth.userId,
+      p_accion: accion,
+      p_motivo: motivo,
+      p_empleado_override_id: empleadoOverrideId,
+      p_tipo_evento_override: tipoEventoOverride,
+      p_direccion_ip: ipAdmin,
+    }
+  );
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: mapearErrorEventoBiometricoPostgres(rpcError),
+    };
+  }
+
+  const fila = Array.isArray(data) ? data[0] : data;
+  if (!fila?.estado_procesamiento) {
+    return {
+      success: false,
+      error: "La RPC de resolución administrativa no devolvió confirmación.",
+    };
+  }
+
+  revalidatePath("/dispositivos");
+  revalidatePath("/asistencias");
+
+  const mensajeAccion =
+    accion === "APROBAR_PROYECCION"
+      ? "Evento aprobado y proyectado a asistencias con trazabilidad administrativa."
+      : accion === "DESCARTAR_DUPLICADO"
+        ? "Evento descartado como duplicado y cerrado en auditoría."
+        : "Evento rechazado y cerrado en auditoría.";
+
+  return {
+    success: true,
+    eventoId,
+    resultado: fila.resultado,
+    estadoProcesamiento: fila.estado_procesamiento,
+    asistenciaId: fila.asistencia_id ?? null,
+    revisadoPorPerfilId: auth.userId,
+    message: mensajeAccion,
   };
 }

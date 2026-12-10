@@ -7,11 +7,53 @@ export type Json =
   | Json[];
 
 /**
- * Definición de tipos de base de datos para NOLAN by WYLEN (PostgreSQL / Supabase) v2.1.
+ * Definición de tipos de base de datos para NOLAN by WYLEN (PostgreSQL / Supabase) v2.2.
  * Refleja migraciones:
  * - 20261109000002_estructura_definitiva_nolan_v2.sql
  * - 20261114000003_checado_online_e_identidad.sql
+ * - 20261208000001_p0_2a_dispositivos_hardening.sql
+ * - 20261208000002_p0_2a_ledger_biometrico_y_precorte.sql
+ * - 20261208000003_p0_2a_rpcs_biometricas.sql
+ * - 20261208000004_vinculaciones_biometricas.sql
+ * - 20261209000001_t2_vinculaciones_y_trazabilidad.sql
  */
+export type EstadoInterpretadoEventoBiometrico =
+  | "ENTRADA"
+  | "SALIDA"
+  | "INICIO_DESCANSO"
+  | "FIN_DESCANSO"
+  | "ESTADO_DESCONOCIDO"
+  | "ERROR_PARSEO";
+
+export type EstadoProcesamientoEventoBiometrico =
+  | "RECIBIDO"
+  | "PROYECTADO"
+  | "PENDIENTE_CONFIGURACION"
+  | "PENDIENTE_REVISION"
+  | "PRUEBA_PRECORTE"
+  | "DESCARTADO_DUPLICADO"
+  | "RECHAZADO"
+  | "ERROR_PROCESAMIENTO";
+
+export type ResultadoProyeccionBiometrica =
+  | "PROJECTED"
+  | "ALREADY_PROJECTED"
+  | "NO_OP_STATE"
+  | "PRUEBA_PRECORTE"
+  | "PENDIENTE_CONFIGURACION"
+  | "PENDIENTE_REVISION";
+
+export type AccionResolucionEventoBiometrico =
+  | "APROBAR_PROYECCION"
+  | "DESCARTAR_DUPLICADO"
+  | "RECHAZAR";
+
+export type TipoEventoOverrideBiometrico =
+  | "ENTRADA"
+  | "SALIDA"
+  | "INICIO_DESCANSO"
+  | "FIN_DESCANSO";
+
 export interface Database {
   public: {
     Tables: {
@@ -588,6 +630,126 @@ export interface Database {
         };
         Relationships: [];
       };
+      eventos_biometricos_precorte_conocidos: {
+        Row: {
+          origen_event_uuid: string;
+          clave_marcaje: string;
+          numero_serie: string;
+          origen_mensaje_id: number;
+          motivo: string;
+          fecha_creacion: string;
+        };
+        Insert: {
+          origen_event_uuid: string;
+          clave_marcaje: string;
+          numero_serie: string;
+          origen_mensaje_id: number;
+          motivo: string;
+          fecha_creacion?: string;
+        };
+        Update: {
+          origen_event_uuid?: string;
+          clave_marcaje?: string;
+          numero_serie?: string;
+          origen_mensaje_id?: number;
+          motivo?: string;
+          fecha_creacion?: string;
+        };
+        Relationships: [];
+      };
+      eventos_biometricos_crudos: {
+        Row: {
+          id: string;
+          origen_event_uuid: string;
+          origen_mensaje_id: number | null;
+          origen_numero_linea: number | null;
+          origen_mensaje_sha256: string | null;
+          numero_serie: string;
+          codigo_biometrico_recibido: string | null;
+          codigo_estado_original: string | null;
+          estado_interpretado: EstadoInterpretadoEventoBiometrico;
+          fecha_hora_dispositivo: string | null;
+          fecha_hora_utc: string | null;
+          zona_horaria_referencia: string;
+          recibido_en_receptor_utc: string;
+          recibido_en_nolan_utc: string;
+          clave_marcaje: string | null;
+          linea_original: string;
+          payload_original: Json;
+          es_duplicado_probable: boolean;
+          duplicado_de_evento_id: string | null;
+          fecha_creacion: string;
+          dispositivo_id: string | null;
+          empleado_id: string | null;
+          vinculacion_biometrica_id: string | null;
+          estado_procesamiento: EstadoProcesamientoEventoBiometrico;
+          motivo_revision: string | null;
+          procesado_en: string | null;
+          revisado_por_perfil_id: string | null;
+          asistencia_id: string | null;
+        };
+        Insert: {
+          id?: string;
+          origen_event_uuid: string;
+          origen_mensaje_id?: number | null;
+          origen_numero_linea?: number | null;
+          origen_mensaje_sha256?: string | null;
+          numero_serie: string;
+          codigo_biometrico_recibido?: string | null;
+          codigo_estado_original?: string | null;
+          estado_interpretado: EstadoInterpretadoEventoBiometrico;
+          fecha_hora_dispositivo?: string | null;
+          fecha_hora_utc?: string | null;
+          zona_horaria_referencia?: string;
+          recibido_en_receptor_utc: string;
+          recibido_en_nolan_utc?: string;
+          clave_marcaje?: string | null;
+          linea_original: string;
+          payload_original: Json;
+          es_duplicado_probable?: boolean;
+          duplicado_de_evento_id?: string | null;
+          fecha_creacion?: string;
+          dispositivo_id?: string | null;
+          empleado_id?: string | null;
+          vinculacion_biometrica_id?: string | null;
+          estado_procesamiento?: EstadoProcesamientoEventoBiometrico;
+          motivo_revision?: string | null;
+          procesado_en?: string | null;
+          revisado_por_perfil_id?: string | null;
+          asistencia_id?: string | null;
+        };
+        Update: {
+          id?: string;
+          origen_event_uuid?: string;
+          origen_mensaje_id?: number | null;
+          origen_numero_linea?: number | null;
+          origen_mensaje_sha256?: string | null;
+          numero_serie?: string;
+          codigo_biometrico_recibido?: string | null;
+          codigo_estado_original?: string | null;
+          estado_interpretado?: EstadoInterpretadoEventoBiometrico;
+          fecha_hora_dispositivo?: string | null;
+          fecha_hora_utc?: string | null;
+          zona_horaria_referencia?: string;
+          recibido_en_receptor_utc?: string;
+          recibido_en_nolan_utc?: string;
+          clave_marcaje?: string | null;
+          linea_original?: string;
+          payload_original?: Json;
+          es_duplicado_probable?: boolean;
+          duplicado_de_evento_id?: string | null;
+          fecha_creacion?: string;
+          dispositivo_id?: string | null;
+          empleado_id?: string | null;
+          vinculacion_biometrica_id?: string | null;
+          estado_procesamiento?: EstadoProcesamientoEventoBiometrico;
+          motivo_revision?: string | null;
+          procesado_en?: string | null;
+          revisado_por_perfil_id?: string | null;
+          asistencia_id?: string | null;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -622,9 +784,37 @@ export interface Database {
         };
         Returns: {
           evento_id: string;
-          estado_procesamiento: string;
+          estado_procesamiento: EstadoProcesamientoEventoBiometrico;
           asistencia_id: string | null;
           fue_reintento: boolean;
+        }[];
+      };
+      proyectar_evento_biometrico: {
+        Args: {
+          p_evento_id: string;
+          p_permitir_reproceso_config?: boolean;
+        };
+        Returns: {
+          resultado: ResultadoProyeccionBiometrica;
+          estado_procesamiento: EstadoProcesamientoEventoBiometrico;
+          asistencia_id: string | null;
+          motivo: string | null;
+        }[];
+      };
+      resolver_evento_biometrico_admin: {
+        Args: {
+          p_evento_id: string;
+          p_perfil_admin_id: string;
+          p_accion: AccionResolucionEventoBiometrico;
+          p_motivo: string;
+          p_empleado_override_id?: string | null;
+          p_tipo_evento_override?: TipoEventoOverrideBiometrico | null;
+          p_direccion_ip?: string | null;
+        };
+        Returns: {
+          resultado: string;
+          estado_procesamiento: EstadoProcesamientoEventoBiometrico;
+          asistencia_id: string | null;
         }[];
       };
       reemplazar_vinculacion_biometrica: {
