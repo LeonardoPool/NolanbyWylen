@@ -474,7 +474,7 @@ export function ConfiguracionVista({
                   Activar Portal de Checado Online (/checador)
                 </span>
                 <p className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
-                  Si se desactiva, los trabajadores solo podrán registrar asistencia usando el checador físico ZKTeco MB10V.
+                  Si se desactiva, los trabajadores solo podrán registrar asistencia usando el checador físico ZKTeco M2-LR.
                 </p>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
@@ -1362,29 +1362,45 @@ export function ConfiguracionVista({
                   Dispositivo físico asignado en Servicio Mecánico López.
                 </CardDescription>
               </div>
-              <Badge variant="warning">En espera</Badge>
+              <Badge variant="success">Operativo</Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="rounded-lg border border-zinc-200/70 bg-[#FAF9F6] p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between">
-                <span className="text-zinc-500">Modelo previsto:</span>
-                <span className="font-medium text-zinc-900">ZKTeco MB10V</span>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Dispositivo:</span>
+                <span className="font-medium text-zinc-900 text-right">ZKTeco M2-LR</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-zinc-500">Autenticación de tramas:</span>
-                <span className="text-zinc-800 font-mono text-[11px]">Token SHA-256</span>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Nombre asignado:</span>
+                <span className="font-medium text-zinc-900 text-right">Checador Principal Taller</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-zinc-500">Biometría en la nube:</span>
-                <span className="text-zinc-700">Desactivada (100% local en hardware)</span>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Número de serie:</span>
+                <span className="text-zinc-800 font-mono text-[11px] text-right">FQQ2251500481</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Protocolo de comunicación:</span>
+                <span className="font-medium text-zinc-900 text-right">ADMS</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Receptor ADMS:</span>
+                <span className="text-zinc-700 text-right">Servicio de recepción de marcajes de NOLAN-WYLEN</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Plantillas biométricas:</span>
+                <span className="text-zinc-700 text-right">Almacenadas en el hardware del dispositivo</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-zinc-500">Procesamiento de eventos:</span>
+                <span className="text-zinc-700 text-right">Infraestructura de NOLAN-WYLEN</span>
               </div>
             </div>
 
             <div className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs text-zinc-600">
               <AlertCircle className="h-4 w-4 shrink-0 text-zinc-400 mt-0.5" strokeWidth={1.5} />
               <p className="text-[11px] leading-relaxed">
-                El token precompartido para el dispositivo se encuentra configurado en <code className="text-zinc-800 bg-zinc-100 px-1 py-0.5 rounded font-mono">CHECADOR_DEVICE_TOKEN</code> en el servidor.
+                Autenticación mediante token de dispositivo en <code className="text-zinc-800 bg-zinc-100 px-1 py-0.5 rounded font-mono">CHECADOR_DEVICE_TOKEN</code>, conforme a la implementación existente. Las plantillas biométricas permanecen en el hardware del equipo; los eventos de asistencia se transmiten al receptor ADMS y se procesan en la plataforma.
               </p>
             </div>
           </CardContent>
