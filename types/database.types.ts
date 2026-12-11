@@ -750,6 +750,87 @@ export interface Database {
         };
         Relationships: [];
       };
+      horarios_empleados: {
+        Row: {
+          id: string;
+          empleado_id: string;
+          nombre: string;
+          hora_entrada: string;
+          hora_salida: string;
+          hora_inicio_comida: string | null;
+          hora_regreso_comida: string | null;
+          dias_laborales: number[];
+          dias_descanso: number[];
+          dias_segundo_horario: number[];
+          hora_entrada_segundo_horario: string | null;
+          hora_salida_segundo_horario: string | null;
+          tolerancia_segundo_horario_minutos: number | null;
+          tolerancia_entrada_minutos: number;
+          duracion_jornada_minutos: number;
+          minutos_minimos_horas_extra: number;
+          fecha_inicio_vigencia: string;
+          fecha_fin_vigencia: string | null;
+          activo: boolean;
+          observaciones: string | null;
+          creado_por_perfil_id: string;
+          actualizado_por_perfil_id: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          empleado_id: string;
+          nombre?: string;
+          hora_entrada: string;
+          hora_salida: string;
+          hora_inicio_comida?: string | null;
+          hora_regreso_comida?: string | null;
+          dias_laborales: number[];
+          dias_descanso: number[];
+          dias_segundo_horario?: number[];
+          hora_entrada_segundo_horario?: string | null;
+          hora_salida_segundo_horario?: string | null;
+          tolerancia_segundo_horario_minutos?: number | null;
+          tolerancia_entrada_minutos?: number;
+          duracion_jornada_minutos?: number;
+          minutos_minimos_horas_extra?: number;
+          fecha_inicio_vigencia: string;
+          fecha_fin_vigencia?: string | null;
+          activo?: boolean;
+          observaciones?: string | null;
+          creado_por_perfil_id: string;
+          actualizado_por_perfil_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          empleado_id?: string;
+          nombre?: string;
+          hora_entrada?: string;
+          hora_salida?: string;
+          hora_inicio_comida?: string | null;
+          hora_regreso_comida?: string | null;
+          dias_laborales?: number[];
+          dias_descanso?: number[];
+          dias_segundo_horario?: number[];
+          hora_entrada_segundo_horario?: string | null;
+          hora_salida_segundo_horario?: string | null;
+          tolerancia_segundo_horario_minutos?: number | null;
+          tolerancia_entrada_minutos?: number;
+          duracion_jornada_minutos?: number;
+          minutos_minimos_horas_extra?: number;
+          fecha_inicio_vigencia?: string;
+          fecha_fin_vigencia?: string | null;
+          activo?: boolean;
+          observaciones?: string | null;
+          creado_por_perfil_id?: string;
+          actualizado_por_perfil_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -830,6 +911,19 @@ export interface Database {
         Returns: {
           vinculacion_anterior_id: string;
           nueva_vinculacion_id: string;
+        }[];
+      };
+      registrar_salida_manual_jornada: {
+        Args: {
+          p_empleado_id: string;
+          p_fecha_merida: string;
+          p_perfil_admin_id: string;
+          p_motivo?: string;
+        };
+        Returns: {
+          asistencia_id: string;
+          fecha_hora: string;
+          ya_existia_salida: boolean;
         }[];
       };
     };

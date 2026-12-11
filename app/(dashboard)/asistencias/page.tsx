@@ -1,6 +1,9 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { obtenerAsistenciasPeriodo } from "@/features/asistencias/actions";
+import {
+  obtenerAsistenciasPeriodo,
+  obtenerContextoAdminAsistencias,
+} from "@/features/asistencias/actions";
 import { obtenerCatalogoEmpleados } from "@/features/empleados/actions";
 import { AsistenciasVista } from "@/features/asistencias/components/asistencias-vista";
 import { Card, CardContent } from "@/components/ui/card";
@@ -32,12 +35,13 @@ async function AsistenciasContenido() {
 
   const { fechaInicio, fechaFin } = obtenerRangoPeriodoMerida("quincena_actual");
 
-  const [asistenciasRes, empleadosRes] = await Promise.all([
+  const [asistenciasRes, empleadosRes, contextoAdmin] = await Promise.all([
     obtenerAsistenciasPeriodo({
       fechaInicio,
       fechaFin,
     }),
     obtenerCatalogoEmpleados(),
+    obtenerContextoAdminAsistencias(),
   ]);
 
   return (
@@ -47,6 +51,9 @@ async function AsistenciasContenido() {
       empleados={empleadosRes.empleados}
       fechaInicioDefault={fechaInicio}
       fechaFinDefault={fechaFin}
+      esAdmin={contextoAdmin.esAdmin}
+      hoyMeridaInicial={contextoAdmin.hoyMerida}
+      minutosMeridaInicial={contextoAdmin.minutosActualesMerida}
     />
   );
 }

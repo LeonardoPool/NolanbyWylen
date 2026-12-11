@@ -19,6 +19,7 @@ import {
   Cpu,
   Edit3,
   Fingerprint,
+  LogOut,
   ScanFace,
   ShieldCheck,
   TrendingUp,
@@ -35,6 +36,7 @@ import { notify } from "@/lib/feedback/toast";
 import {
   obtenerAsistenciasPeriodo,
   registrarMarcajeManual,
+  registrarSalidaManualJornada,
   type JornadaEmpleadoCompleta,
   type ResumenSemanalLFT,
 } from "../actions";
@@ -44,11 +46,14 @@ import type { EmpleadoRow } from "@/features/empleados/actions";
 import {
   obtenerFechaHoyMerida,
   obtenerHoraMerida,
+  obtenerMinutosDelDiaMerida,
   formatearHoraMerida,
   obtenerRangoPeriodoMerida,
   formatearHorasDecimales,
   formatearMinutosAHoras,
 } from "@/lib/utils/fechas-laborales";
+
+const MINUTOS_HABILITACION_SALIDA_MANUAL = 18 * 60 + 30; // 18:30 America/Merida
 
 interface AsistenciasVistaProps {
   jornadasIniciales: JornadaEmpleadoCompleta[];
@@ -56,6 +61,9 @@ interface AsistenciasVistaProps {
   empleados: EmpleadoRow[];
   fechaInicioDefault: string;
   fechaFinDefault: string;
+  esAdmin?: boolean;
+  hoyMeridaInicial?: string;
+  minutosMeridaInicial?: number;
 }
 
 export function AsistenciasVista({
@@ -64,6 +72,9 @@ export function AsistenciasVista({
   empleados,
   fechaInicioDefault,
   fechaFinDefault,
+  esAdmin = false,
+  hoyMeridaInicial,
+  minutosMeridaInicial,
 }: AsistenciasVistaProps) {
   const [jornadas, setJornadas] = useState<JornadaEmpleadoCompleta[]>(jornadasIniciales);
   const [resumen, setResumen] = useState<ResumenSemanalLFT>(resumenInicial);
@@ -101,6 +112,69 @@ export function AsistenciasVista({
   const [manualHora, setManualHora] = useState(obtenerHoraMerida());
   const [manualTipo, setManualTipo] = useState<"ENTRADA" | "INICIO_DESCANSO" | "FIN_DESCANSO" | "SALIDA">("ENTRADA");
   const [manualMotivo, setManualMotivo] = useState("");
+
+  // Modal confirmación de salida manual rápida (>= 18:30 America/Merida)
+  const [jornadaSalidaManual, setJornadaSalidaManual] = useState<JornadaEmpleadoCompleta | null>(null);
+  const [motivoSalidaManual, setMotivoSalidaManual] = useState(
+    "Cierre manual administrativo de jornada abierta (posterior a 18:30)"
+  );
+  const [isPendingSalidaRapida, startTransitionSalidaRapida] = useTransition();
+  const [relojMerida, setRelojMerida] = useState<{ hoy: string; minutos: number }>(() => ({
+    hoy: hoyMeridaInicial || obtenerFechaHoyMerida(),
+    minutos:
+      typeof minutosMeridaInicial === "number"
+        ? minutosMeridaInicial
+        : obtenerMinutosDelDiaMerida(new Date()),
+  }));
+
+  React.useEffect(() => {
+    const actualizarReloj = () => {
+      const ahora = new Date();
+      setRelojMerida({
+        hoy: obtenerFechaHoyMerida(ahora),
+        minutos: obtenerMinutosDelDiaMerida(ahora),
+      });
+    };
+    actualizarReloj();
+    const timer = setInterval(actualizarReloj, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  function puedeRegistrarSalidaRapida(j: JornadaEmpleadoCompleta): boolean {
+    if (!esAdmin) return false;
+    if (j.fecha !== relojMerida.hoy) return false;
+    if (!j.entrada || Boolean(j.salida)) return false;
+    if (j.estadoJornada !== "EN_CURSO") return false;
+    return relojMerida.minutos >= MINUTOS_HABILITACION_SALIDA_MANUAL;
+  }
+
+  function abrirModalSalidaRapida(j: JornadaEmpleadoCompleta) {
+    setMotivoSalidaManual("Cierre manual administrativo de jornada abierta (posterior a 18:30)");
+    setJornadaSalidaManual(j);
+  }
+
+  function handleConfirmarSalidaRapida() {
+    if (!jornadaSalidaManual) return;
+    const objetivo = jornadaSalidaManual;
+    startTransitionSalidaRapida(async () => {
+      const res = await registrarSalidaManualJornada({
+        empleadoId: objetivo.empleado.id,
+        fecha: objetivo.fecha,
+        motivo: motivoSalidaManual.trim(),
+      });
+
+      if (res.success) {
+        notify.success(
+          "Salida manual registrada",
+          `${objetivo.empleado.nombre} ${objetivo.empleado.apellidos} — ${res.message || "Jornada cerrada correctamente."}`
+        );
+        setJornadaSalidaManual(null);
+        ejecutarConsulta(fechaInicio, fechaFin, empleadoSeleccionado);
+      } else {
+        notify.error("No se pudo registrar la salida", res.error || "Verifica la jornada e intenta de nuevo.");
+      }
+    });
+  }
 
   // Modal de Evidencias de Jornada Completa
   const [jornadaEvidenciasModal, setJornadaEvidenciasModal] = useState<JornadaEmpleadoCompleta | null>(null);
@@ -822,9 +896,23 @@ export function AsistenciasVista({
                         <div className="font-semibold text-zinc-800">
                           {formatearHora(j.salida?.fechaHora)}
                         </div>
-                        {j.salida && (
+                        {j.salida ? (
                           <div className="mt-0.5">{renderBadgeMetodo(j.salida)}</div>
-                        )}
+                        ) : puedeRegistrarSalidaRapida(j) ? (
+                          <div className="mt-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => abrirModalSalidaRapida(j)}
+                              className="h-6 px-2 text-[10px] rounded-lg border-amber-300 bg-amber-50/80 text-amber-800 hover:bg-amber-100 hover:text-amber-900 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              title="Registrar salida manual administrativa usando la hora actual del servidor"
+                            >
+                              <LogOut className="h-2.5 w-2.5" />
+                              Registrar salida
+                            </Button>
+                          </div>
+                        ) : null}
                       </td>
 
                       {/* Horas Efectivas */}
@@ -883,6 +971,102 @@ export function AsistenciasVista({
           )}
         </CardContent>
       </Card>
+
+      {/* Modal Confirmación de Salida Manual Rápida (>= 18:30 America/Merida) */}
+      {jornadaSalidaManual && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-zinc-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start justify-between border-b border-zinc-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 flex items-center gap-1.5">
+                  <LogOut className="h-4 w-4 text-amber-600" />
+                  Confirmar registro manual de salida
+                </h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Se registrará con la hora oficial actual del servidor (America/Merida).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isPendingSalidaRapida && setJornadaSalidaManual(null)}
+                className="text-zinc-400 hover:text-zinc-700 p-1"
+                disabled={isPendingSalidaRapida}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/80 p-3 text-xs space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Empleado:</span>
+                <span className="font-semibold text-zinc-900 text-right">
+                  {jornadaSalidaManual.empleado.nombre} {jornadaSalidaManual.empleado.apellidos}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Núm. Empleado:</span>
+                <span className="font-mono text-zinc-700">{jornadaSalidaManual.empleado.numero_empleado}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Fecha de jornada:</span>
+                <span className="font-medium text-zinc-800">{jornadaSalidaManual.fecha}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Entrada registrada:</span>
+                <span className="font-semibold text-zinc-800">
+                  {formatearHora(jornadaSalidaManual.entrada?.fechaHora)}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1 text-xs">
+              <label className="font-semibold text-zinc-700 flex items-center justify-between">
+                <span>Motivo de cierre administrativo</span>
+                <span className="text-[10px] font-normal text-amber-700">Auditable</span>
+              </label>
+              <textarea
+                rows={2}
+                value={motivoSalidaManual}
+                onChange={(e) => setMotivoSalidaManual(e.target.value)}
+                disabled={isPendingSalidaRapida}
+                className="w-full rounded-xl border border-zinc-200 bg-white p-2.5 text-xs text-zinc-900 focus:outline-none focus:border-zinc-900"
+              />
+              <p className="text-[10px] text-zinc-500">
+                Esta operación genera un registro administrativo marcado como <strong>MANUAL</strong> y conserva intacto el historial biométrico original.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setJornadaSalidaManual(null)}
+                disabled={isPendingSalidaRapida}
+                className="rounded-xl text-xs"
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleConfirmarSalidaRapida}
+                disabled={isPendingSalidaRapida || motivoSalidaManual.trim().length < 5}
+                className="rounded-xl text-xs bg-zinc-900 hover:bg-zinc-800 text-white"
+              >
+                {isPendingSalidaRapida ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                    Registrando...
+                  </>
+                ) : (
+                  "Confirmar salida"
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Marcaje Manual (Trazabilidad LFT) */}
       {modalManual && (

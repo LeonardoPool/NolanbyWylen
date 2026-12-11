@@ -23,18 +23,29 @@ import {
   Users2,
   ScanFace,
   AlertCircle,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { EmpleadoDialog } from "./empleado-dialog";
 import { CambiarEstadoDialog } from "./cambiar-estado-dialog";
+import { HorarioEmpleadoDialog } from "./horario-empleado-dialog";
 import type { EmpleadoRow, EmpleadoConBiometria, RolUsuario } from "../actions";
+import { HORARIO_LABORAL_DEFAULT, type HorarioLaboralConfig } from "@/lib/lft/calculo-horas";
+import {
+  esHorarioIndividualVigenteEnFecha,
+  type HorarioIndividualEmpleado,
+} from "@/lib/horarios/resolver-horario";
+import { obtenerFechaHoyMerida } from "@/lib/utils/fechas-laborales";
 
 interface EmpleadosVistaProps {
   empleadosIniciales: EmpleadoConBiometria[];
   rolUsuario: RolUsuario;
   errorInicial?: string;
+  horarioGeneral?: HorarioLaboralConfig;
+  horariosIndividualesIniciales?: HorarioIndividualEmpleado[];
+  migracionHorariosPendiente?: boolean;
 }
 
 type FiltroEstado = "todos" | "activos" | "inactivos";
@@ -45,8 +56,16 @@ export function EmpleadosVista({
   empleadosIniciales,
   rolUsuario,
   errorInicial,
+  horarioGeneral = HORARIO_LABORAL_DEFAULT,
+  horariosIndividualesIniciales = [],
+  migracionHorariosPendiente = false,
 }: EmpleadosVistaProps) {
   const [empleados, setEmpleados] = useState<EmpleadoConBiometria[]>(empleadosIniciales);
+  const [horariosIndividuales, setHorariosIndividuales] = useState<HorarioIndividualEmpleado[]>(
+    horariosIndividualesIniciales
+  );
+  const [empleadoHorarioModal, setEmpleadoHorarioModal] = useState<EmpleadoConBiometria | null>(null);
+  const hoyMerida = useMemo(() => obtenerFechaHoyMerida(), []);
   const [busqueda, setBusqueda] = useState("");
   const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>("activos");
   const [paginaActual, setPaginaActual] = useState(1);
@@ -147,6 +166,24 @@ export function EmpleadosVista({
   function abrirCambiarEstado(emp: EmpleadoConBiometria) {
     setEmpleadoACambiarEstado(emp);
     setModalBajaAbierto(true);
+  }
+
+  function handleHorarioActualizado(horarioActualizado: HorarioIndividualEmpleado) {
+    setHorariosIndividuales((prev) => {
+      const existe = prev.some((h) => h.id === horarioActualizado.id);
+      if (existe) {
+        return prev.map((h) => (h.id === horarioActualizado.id ? horarioActualizado : h));
+      }
+      return [horarioActualizado, ...prev];
+    });
+  }
+
+  function obtenerHorarioVigenteHoy(empId: string): HorarioIndividualEmpleado | null {
+    return (
+      horariosIndividuales.find(
+        (h) => h.empleado_id === empId && esHorarioIndividualVigenteEnFecha(h, hoyMerida)
+      ) || null
+    );
   }
 
   return (
@@ -504,6 +541,24 @@ export function EmpleadosVista({
                               <Button
                                 variant="outline"
                                 size="sm"
+                                onClick={() => setEmpleadoHorarioModal(emp)}
+                                className={`h-7 px-2 text-[11px] ${
+                                  obtenerHorarioVigenteHoy(emp.id)
+                                    ? "text-blue-700 border-blue-200 bg-blue-50/60 hover:bg-blue-50"
+                                    : "text-zinc-600 hover:text-zinc-900"
+                                }`}
+                                title={
+                                  obtenerHorarioVigenteHoy(emp.id)
+                                    ? "Tiene horario individual vigente — clic para gestionar"
+                                    : "Usa horario general — clic para asignar horario individual"
+                                }
+                              >
+                                <Clock className="h-3 w-3 mr-1" strokeWidth={1.5} />
+                                {obtenerHorarioVigenteHoy(emp.id) ? "Individual" : "Horario"}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
                                 onClick={() => abrirEditar(emp)}
                                 className="h-7 px-2 text-[11px] text-zinc-600 hover:text-zinc-900"
                                 title="Editar datos del empleado"
@@ -618,6 +673,19 @@ export function EmpleadosVista({
                         <Button
                           variant="outline"
                           size="sm"
+                          onClick={() => setEmpleadoHorarioModal(emp)}
+                          className={`h-8 px-2.5 text-xs ${
+                            obtenerHorarioVigenteHoy(emp.id)
+                              ? "text-blue-700 border-blue-200 bg-blue-50/60"
+                              : "text-zinc-600"
+                          }`}
+                        >
+                          <Clock className="h-3 w-3 mr-1" strokeWidth={1.5} />
+                          Horario
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
                           onClick={() => abrirEditar(emp)}
                           className="h-8 px-2.5 text-xs text-zinc-600 flex-1"
                         >
@@ -716,6 +784,21 @@ export function EmpleadosVista({
         onClose={() => setModalBajaAbierto(false)}
         empleado={empleadoACambiarEstado}
         onChanged={handleEstadoCambiado}
+      />
+
+      <HorarioEmpleadoDialog
+        open={Boolean(empleadoHorarioModal)}
+        empleado={empleadoHorarioModal}
+        horariosEmpleado={
+          empleadoHorarioModal
+            ? horariosIndividuales.filter((h) => h.empleado_id === empleadoHorarioModal.id)
+            : []
+        }
+        horarioGeneral={horarioGeneral}
+        esAdmin={esAdmin}
+        migracionPendiente={migracionHorariosPendiente}
+        onClose={() => setEmpleadoHorarioModal(null)}
+        onHorarioActualizado={handleHorarioActualizado}
       />
     </div>
   );

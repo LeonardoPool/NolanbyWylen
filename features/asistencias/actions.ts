@@ -22,7 +22,13 @@ import {
   obtenerMinutosDelDiaMerida,
 } from "@/lib/utils/fechas-laborales";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
+import { obtenerHorariosIndividuales } from "@/features/horarios/actions";
+import {
+  indexarHorariosPorEmpleado,
+  resolverHorarioEfectivoEmpleado,
+} from "@/lib/horarios/resolver-horario";
 import { extraerMetadatosOrigenAsistencia } from "@/lib/asistencias/origen-marcaje";
+import { registrarSalidaManualJornadaSchema } from "@/lib/validaciones/horarios-empleados.schema";
 
 export type { ResumenSemanalLFT };
 
@@ -81,6 +87,7 @@ export async function obtenerAsistenciasPeriodo(filtros: {
       `)
       .gte("fecha_hora", inicioUtc)
       .lt("fecha_hora", finExclusivoUtc)
+      .neq("estado", "ANULADA")
       .order("fecha_hora", { ascending: true });
 
     if (empleadoId && empleadoId !== "todos") {
@@ -152,15 +159,33 @@ export async function obtenerAsistenciasPeriodo(filtros: {
       });
     }
 
-    // Consultar configuración dinámica del horario laboral del taller
-    const horarioConfig = await obtenerHorarioLaboralConfig();
+    // Consultar configuración dinámica del horario general y horarios individuales vigentes
+    const [horarioConfig, horariosIndRes] = await Promise.all([
+      obtenerHorarioLaboralConfig(),
+      obtenerHorariosIndividuales(empleadoId && empleadoId !== "todos" ? empleadoId : undefined),
+    ]);
+    const mapaHorariosInd = indexarHorariosPorEmpleado(horariosIndRes.horarios);
+    const hoyStr = obtenerFechaHoyMerida();
 
-    // Procesar jornadas diarias con cálculo LFT
+    // Procesar jornadas diarias con cálculo LFT resolviendo el horario efectivo por empleado y fecha
     const jornadasSinConsolidar: JornadaEmpleadoCompleta[] = [];
     agrupado.forEach(({ empleado, fechaStr, eventos }) => {
-      const jornadaCalculada = procesarJornadaDiaria(eventos, fechaStr, horarioConfig);
+      const horarioResuelto = resolverHorarioEfectivoEmpleado({
+        empleadoId: empleado.id,
+        fecha: fechaStr,
+        horariosIndividuales: mapaHorariosInd.get(empleado.id) || [],
+        horarioGeneral: horarioConfig,
+      });
+      const jornadaCalculada = procesarJornadaDiaria(
+        eventos,
+        fechaStr,
+        horarioResuelto.config,
+        hoyStr
+      );
       jornadasSinConsolidar.push({
         ...jornadaCalculada,
+        origenHorario: horarioResuelto.origen,
+        nombreHorario: horarioResuelto.nombreHorario,
         empleado,
       });
     });
@@ -180,8 +205,7 @@ export async function obtenerAsistenciasPeriodo(filtros: {
 
     // Calcular inasistencias reales:
     // Días laborables programados pasados (<= hoy) donde un empleado activo NO registró asistencia
-    // y tampoco tiene vacaciones, permiso o incapacidad autorizada.
-    const hoyStr = obtenerFechaHoyMerida();
+    // y tampoco tiene vacaciones, permiso o incapacidad autorizada (respetando horario individual).
     const fechaLimiteInasistencia = fechaFin < hoyStr ? fechaFin : hoyStr;
 
     // Obtener catálogo de empleados activos para el cálculo de inasistencias
@@ -226,22 +250,29 @@ export async function obtenerAsistenciasPeriodo(filtros: {
       while (fCur <= fFin) {
         const fStr = fCur.toISOString().slice(0, 10);
         const diaSem = fCur.getUTCDay();
-        const infoDia = evaluarConfiguracionPorDiaSemana(diaSem, horarioConfig);
 
-        // Solo cuenta si es día laboral programado (no descanso oficial)
-        if (!infoDia.esDescanso) {
-          for (const emp of empleadosActivos) {
-            // Verificar si el empleado ya había ingresado
-            if (emp.fecha_ingreso && emp.fecha_ingreso > fStr) {
-              continue;
-            }
-            const claveDia = `${emp.id}_${fStr}`;
-            const tieneMarcaje = agrupado.has(claveDia);
-            const tieneJustificacion = mapaIncidenciasEmpleadoDia.has(claveDia);
+        for (const emp of empleadosActivos) {
+          // Verificar si el empleado ya había ingresado
+          if (emp.fecha_ingreso && emp.fecha_ingreso > fStr) {
+            continue;
+          }
+          const horarioEmpDia = resolverHorarioEfectivoEmpleado({
+            empleadoId: emp.id,
+            fecha: fStr,
+            horariosIndividuales: mapaHorariosInd.get(emp.id) || [],
+            horarioGeneral: horarioConfig,
+          });
+          if (!horarioEmpDia.config) continue;
 
-            if (!tieneMarcaje && !tieneJustificacion) {
-              totalInasistencias += 1;
-            }
+          const infoDia = evaluarConfiguracionPorDiaSemana(diaSem, horarioEmpDia.config);
+          if (infoDia.esDescanso) continue;
+
+          const claveDia = `${emp.id}_${fStr}`;
+          const tieneMarcaje = agrupado.has(claveDia);
+          const tieneJustificacion = mapaIncidenciasEmpleadoDia.has(claveDia);
+
+          if (!tieneMarcaje && !tieneJustificacion) {
+            totalInasistencias += 1;
           }
         }
         fCur.setUTCDate(fCur.getUTCDate() + 1);
@@ -405,6 +436,8 @@ export async function registrarMarcajeManual(formData: FormData): Promise<{
     });
 
     revalidatePath("/asistencias");
+    revalidatePath("/analytics");
+    revalidatePath("/dashboard");
     revalidatePath("/reportes");
 
     return {
@@ -415,6 +448,180 @@ export async function registrarMarcajeManual(formData: FormData): Promise<{
     return {
       success: false,
       error: err instanceof Error ? err.message : "Error inesperado al registrar el marcaje.",
+    };
+  }
+}
+
+/**
+ * Devuelve el contexto administrativo y reloj oficial del servidor en America/Merida
+ * para controlar la visibilidad segura de acciones administrativas en /asistencias.
+ */
+export async function obtenerContextoAdminAsistencias(): Promise<{
+  esAdmin: boolean;
+  hoyMerida: string;
+  minutosActualesMerida: number;
+}> {
+  const ahora = new Date();
+  const hoyMerida = obtenerFechaHoyMerida(ahora);
+  const minutosActualesMerida = obtenerMinutosDelDiaMerida(ahora);
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return { esAdmin: false, hoyMerida, minutosActualesMerida };
+    }
+
+    const { data: perfil } = await supabase
+      .from("perfiles")
+      .select("rol, activo")
+      .eq("id", user.id)
+      .single();
+
+    return {
+      esAdmin: Boolean(perfil?.activo && perfil.rol === "ADMINISTRADOR"),
+      hoyMerida,
+      minutosActualesMerida,
+    };
+  } catch {
+    return { esAdmin: false, hoyMerida, minutosActualesMerida };
+  }
+}
+
+/**
+ * Registra la salida manual de una jornada abierta a partir de las 18:30 (America/Merida)
+ * utilizando la hora oficial del servidor y bloqueo atómico en PostgreSQL para impedir
+ * duplicidades o cierres simultáneos por dos administradores.
+ */
+export async function registrarSalidaManualJornada(params: {
+  empleadoId: string;
+  fecha: string;
+  motivo?: string;
+}): Promise<{
+  success: boolean;
+  asistenciaId?: string;
+  fechaHora?: string;
+  message?: string;
+  error?: string;
+}> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { success: false, error: "Sesión no válida o expirada." };
+  }
+
+  const { data: perfil, error: perfilErr } = await supabase
+    .from("perfiles")
+    .select("rol, activo")
+    .eq("id", user.id)
+    .single();
+
+  if (perfilErr || !perfil?.activo || perfil.rol !== "ADMINISTRADOR") {
+    return {
+      success: false,
+      error: "Solo un administrador activo autorizado puede registrar salidas manuales.",
+    };
+  }
+
+  const parsed = registrarSalidaManualJornadaSchema.safeParse(params);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message || "Datos inválidos para registrar salida.",
+    };
+  }
+
+  // Validación previa en servidor (reforzada atómicamente en PostgreSQL por la RPC)
+  const ahora = new Date();
+  const hoyMerida = obtenerFechaHoyMerida(ahora);
+  const minutosActuales = obtenerMinutosDelDiaMerida(ahora);
+
+  if (parsed.data.fecha !== hoyMerida) {
+    return {
+      success: false,
+      error: "Esta acción rápida aplica únicamente a jornadas abiertas del día actual.",
+    };
+  }
+
+  if (minutosActuales < 18 * 60 + 30) {
+    return {
+      success: false,
+      error: "El registro rápido de salida manual está habilitado a partir de las 6:30 p. m. (hora de Mérida).",
+    };
+  }
+
+  const adminClient = createAdminClient();
+  try {
+    const { data, error } = await adminClient.rpc("registrar_salida_manual_jornada", {
+      p_empleado_id: parsed.data.empleadoId,
+      p_fecha_merida: parsed.data.fecha,
+      p_perfil_admin_id: user.id,
+      p_motivo:
+        parsed.data.motivo ||
+        "Cierre manual administrativo de jornada abierta (posterior a 18:30)",
+    });
+
+    if (error) {
+      const code = (error.code || "").toUpperCase();
+      const msg = error.message || "";
+      if (
+        code === "PGRST202" ||
+        code === "42883" ||
+        msg.toLowerCase().includes("could not find the function")
+      ) {
+        return {
+          success: false,
+          error:
+            "La función de cierre manual aún no está aplicada en Supabase. Aplica la migración 20261211000001.",
+        };
+      }
+      if (msg.includes("SALIDA_YA_REGISTRADA")) {
+        return {
+          success: false,
+          error: "Esta jornada ya cuenta con una salida final registrada.",
+        };
+      }
+      if (msg.includes("SIN_ENTRADA_VALIDA")) {
+        return {
+          success: false,
+          error: "No existe una entrada válida para el empleado en esta fecha.",
+        };
+      }
+      if (msg.includes("HORA_NO_ALCANZADA")) {
+        return {
+          success: false,
+          error: "El registro rápido de salida solo está habilitado a partir de las 6:30 p. m.",
+        };
+      }
+      return {
+        success: false,
+        error: msg || "No se pudo registrar la salida manual.",
+      };
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+
+    revalidatePath("/asistencias");
+    revalidatePath("/analytics");
+    revalidatePath("/dashboard");
+    revalidatePath("/reportes");
+
+    return {
+      success: true,
+      asistenciaId: row?.asistencia_id,
+      fechaHora: row?.fecha_hora,
+      message: "Salida manual registrada correctamente con hora oficial del servidor.",
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error inesperado al registrar la salida.",
     };
   }
 }

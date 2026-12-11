@@ -216,7 +216,7 @@ export function ReportesVista({
     // Fila de totales generales
     filas.push("");
     filas.push(
-      `"TOTALES","","","","","","","","","","","","","${reporte.totalesGenerales.totalOrdinarias.toFixed(
+      `"TOTALES","","","","","","","","","","","","","${(reporte.totalesGenerales.totalEfectivas ?? reporte.totalesGenerales.totalOrdinarias).toFixed(
         2
       )}","${reporte.totalesGenerales.totalDobles.toFixed(2)}","${reporte.totalesGenerales.totalTriples.toFixed(
         2

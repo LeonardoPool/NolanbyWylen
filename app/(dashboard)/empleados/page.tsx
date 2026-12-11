@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import type { Metadata } from "next";
 import { obtenerCatalogoEmpleados } from "@/features/empleados/actions";
+import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
+import { obtenerHorariosIndividuales } from "@/features/horarios/actions";
 import { EmpleadosVista } from "@/features/empleados/components/empleados-vista";
 import { Card, CardContent } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
@@ -13,13 +15,20 @@ export const metadata: Metadata = {
 
 async function EmpleadosContenido() {
   await connection();
-  const { empleados, rol, error } = await obtenerCatalogoEmpleados();
+  const [{ empleados, rol, error }, horarioGeneral, horariosIndRes] = await Promise.all([
+    obtenerCatalogoEmpleados(),
+    obtenerHorarioLaboralConfig(),
+    obtenerHorariosIndividuales(),
+  ]);
 
   return (
     <EmpleadosVista
       empleadosIniciales={empleados}
       rolUsuario={rol}
       errorInicial={error}
+      horarioGeneral={horarioGeneral}
+      horariosIndividualesIniciales={horariosIndRes.horarios}
+      migracionHorariosPendiente={horariosIndRes.migracionPendiente}
     />
   );
 }

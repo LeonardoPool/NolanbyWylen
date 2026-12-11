@@ -22,6 +22,7 @@ import {
   AlertCircle,
   Activity,
   Sparkles,
+  ChevronRight,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -37,7 +38,19 @@ import {
   obtenerDiasSegundoHorario,
   obtenerDiasDescanso,
 } from "@/lib/lft/calculo-horas";
-import { formatearHorasDecimales } from "@/lib/utils/fechas-laborales";
+import {
+  formatearHorasDecimales,
+  formatearHoraMerida,
+  formatearMinutosAHoras,
+} from "@/lib/utils/fechas-laborales";
+import { clasificarOrigenMarcaje } from "@/lib/asistencias/origen-marcaje";
+
+type TipoTarjetaAnalytics =
+  | "SIN_CHECAR"
+  | "PRESENTES"
+  | "EN_DESCANSO"
+  | "HORAS_EXTRAS"
+  | "RETARDOS";
 
 interface AnalyticsVistaProps {
   metricasIniciales: MetricasDashboard;
@@ -50,6 +63,17 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
   const [mounted, setMounted] = useState(false);
   const [hoveredBar, setHoveredBar] = useState<number | null>(null);
   const [fotoModalUrl, setFotoModalUrl] = useState<string | null>(null);
+  const [tarjetaActiva, setTarjetaActiva] = useState<TipoTarjetaAnalytics | null>(null);
+  const [errorRefresco, setErrorRefresco] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!tarjetaActiva) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTarjetaActiva(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tarjetaActiva]);
 
   useEffect(() => {
     setMounted(true);
@@ -64,10 +88,13 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
       const res = await obtenerMetricasDashboard();
       if (res.success && res.metricas) {
         setMetricas(res.metricas);
+        setErrorRefresco(null);
         setUltimoRefresco(new Date());
         if (mostrarToast) {
           notify.success("Datos actualizados", "Métricas sincronizadas en tiempo real.");
         }
+      } else {
+        setErrorRefresco(res.error || "No fue posible sincronizar las métricas en vivo.");
       }
     });
   }, []);
@@ -105,7 +132,14 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
     };
   }, [supabase, recargarMetricas]);
 
-  const { resumenPersonal, distribucionPersonal, tendenciaSemanal, ultimosMarcajes, configuracionTaller } = metricas;
+  const {
+    resumenPersonal,
+    distribucionPersonal,
+    tendenciaSemanal,
+    ultimosMarcajes,
+    configuracionTaller,
+    detalleTarjetasHoy,
+  } = metricas;
 
   // Formateador de tiempo relativo (seguro para hidratación SSR)
   function calcularTiempoRelativo(isoStr: string) {
@@ -237,32 +271,54 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           <p className="text-[11px] text-zinc-400 mt-0.5">Mecánicos y operadores registrados</p>
         </Card>
 
-        {/* Presentes Hoy en Taller */}
-        <Card className="rounded-2xl border-zinc-200/90 shadow-2xs hover:border-zinc-300 transition-colors p-4">
+        {/* Presentes Hoy en Taller (Interactiva) */}
+        <button
+          type="button"
+          onClick={() => setTarjetaActiva("PRESENTES")}
+          className="text-left rounded-2xl border border-zinc-200/90 bg-white shadow-2xs hover:border-emerald-300 hover:bg-emerald-50/20 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 transition-all p-4 cursor-pointer group"
+        >
           <div className="flex items-center justify-between pb-1">
-            <span className="text-xs font-semibold text-emerald-700">Presentes en Taller</span>
+            <span className="text-xs font-semibold text-emerald-700">Presentes en el Taller</span>
             <UserCheck className="h-4 w-4 text-emerald-600" strokeWidth={1.5} />
           </div>
           <div className="text-2xl font-black text-emerald-950 tracking-tight mt-1">
             {resumenPersonal.presentesHoy}
           </div>
-          <p className="text-[11px] text-emerald-700/80 mt-0.5">Laborando actualmente en sede</p>
-        </Card>
+          <div className="flex items-center justify-between mt-0.5">
+            <p className="text-[11px] text-emerald-700/80">Jornadas abiertas sin salida</p>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 opacity-75 group-hover:opacity-100">
+              Ver <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
+        </button>
 
-        {/* En Descanso / Comida */}
-        <Card className="rounded-2xl border-zinc-200/90 shadow-2xs hover:border-zinc-300 transition-colors p-4">
+        {/* En Descanso / Comida (Interactiva) */}
+        <button
+          type="button"
+          onClick={() => setTarjetaActiva("EN_DESCANSO")}
+          className="text-left rounded-2xl border border-zinc-200/90 bg-white shadow-2xs hover:border-amber-300 hover:bg-amber-50/20 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all p-4 cursor-pointer group"
+        >
           <div className="flex items-center justify-between pb-1">
-            <span className="text-xs font-semibold text-amber-700">En Descanso / Comida</span>
+            <span className="text-xs font-semibold text-amber-700">En Descanso</span>
             <Coffee className="h-4 w-4 text-amber-600" strokeWidth={1.5} />
           </div>
           <div className="text-2xl font-black text-amber-950 tracking-tight mt-1">
             {resumenPersonal.enDescansoHoy}
           </div>
-          <p className="text-[11px] text-amber-700/80 mt-0.5">Pausa laboral en curso</p>
-        </Card>
+          <div className="flex items-center justify-between mt-0.5">
+            <p className="text-[11px] text-amber-700/80">Pausa laboral en curso</p>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 opacity-75 group-hover:opacity-100">
+              Ver <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
+        </button>
 
-        {/* Sin Marcaje / Ausentes Hoy */}
-        <Card className="rounded-2xl border-zinc-200/90 shadow-2xs hover:border-zinc-300 transition-colors p-4">
+        {/* Sin Checar Hoy (Interactiva) */}
+        <button
+          type="button"
+          onClick={() => setTarjetaActiva("SIN_CHECAR")}
+          className="text-left rounded-2xl border border-zinc-200/90 bg-white shadow-2xs hover:border-zinc-400 hover:bg-zinc-50/70 focus:outline-none focus:ring-2 focus:ring-zinc-400/30 transition-all p-4 cursor-pointer group"
+        >
           <div className="flex items-center justify-between pb-1">
             <span className="text-xs font-semibold text-zinc-600">Sin Checar Hoy</span>
             <UserX className="h-4 w-4 text-zinc-400" strokeWidth={1.5} />
@@ -270,12 +326,17 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           <div className="text-2xl font-black text-zinc-900 tracking-tight mt-1">
             {resumenPersonal.sinMarcajeHoy}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5">
-            {resumenPersonal.enViajeHoy > 0
-              ? `${resumenPersonal.enViajeHoy} con permiso de viaje activo`
-              : "Pendientes de entrada"}
-          </p>
-        </Card>
+          <div className="flex items-center justify-between mt-0.5">
+            <p className="text-[11px] text-zinc-400">
+              {resumenPersonal.enViajeHoy > 0
+                ? `${resumenPersonal.enViajeHoy} con viaje activo`
+                : "Turno iniciado sin entrada"}
+            </p>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-zinc-600 opacity-75 group-hover:opacity-100">
+              Ver <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
+        </button>
       </div>
 
       {/* KPI Cards Grid 2: Horas y Puntualidad Calculadas Dinámicamente (LFT) */}
@@ -292,10 +353,14 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           <p className="text-[11px] text-zinc-400 mt-0.5">Conforme a tolerancia de horario</p>
         </Card>
 
-        {/* Retardos Detectados Hoy */}
-        <Card className="rounded-2xl border-zinc-200/90 shadow-2xs p-4 bg-white">
+        {/* Retardos Detectados Hoy (Interactiva) */}
+        <button
+          type="button"
+          onClick={() => setTarjetaActiva("RETARDOS")}
+          className="text-left rounded-2xl border border-zinc-200/90 bg-white shadow-2xs hover:border-amber-300 hover:bg-amber-50/20 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all p-4 cursor-pointer group"
+        >
           <div className="flex items-center justify-between pb-1">
-            <span className="text-xs font-semibold text-zinc-500">Retardos Hoy</span>
+            <span className="text-xs font-semibold text-zinc-600">Retardos Hoy</span>
             <AlertCircle className="h-4 w-4 text-amber-500" strokeWidth={1.5} />
           </div>
           <div className={`text-2xl font-black tracking-tight mt-1 ${
@@ -303,8 +368,13 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           }`}>
             {metricas.metricasHorasHoy.retardosHoy}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5">Entradas posteriores a tolerancia</p>
-        </Card>
+          <div className="flex items-center justify-between mt-0.5">
+            <p className="text-[11px] text-zinc-400">Entradas fuera de tolerancia</p>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 opacity-75 group-hover:opacity-100">
+              Ver <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
+        </button>
 
         {/* Horas Ordinarias Efectivas Hoy */}
         <Card className="rounded-2xl border-zinc-200/90 shadow-2xs p-4 bg-white">
@@ -315,20 +385,31 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           <div className="text-2xl font-black text-zinc-900 tracking-tight mt-1">
             {formatearHorasDecimales(metricas.metricasHorasHoy.horasOrdinariasHoy)}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5">Jornada ordinaria acumulada</p>
+          <p className="text-[11px] text-zinc-400 mt-0.5">Jornada ordinaria cerrada hoy</p>
         </Card>
 
-        {/* Horas Extras Acumuladas Hoy */}
-        <Card className="rounded-2xl border-zinc-200/90 shadow-2xs p-4 bg-white">
+        {/* Horas Extras Acumuladas Hoy (Interactiva) */}
+        <button
+          type="button"
+          onClick={() => setTarjetaActiva("HORAS_EXTRAS")}
+          className="text-left rounded-2xl border border-zinc-200/90 bg-white shadow-2xs hover:border-amber-300 hover:bg-amber-50/20 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all p-4 cursor-pointer group"
+        >
           <div className="flex items-center justify-between pb-1">
-            <span className="text-xs font-semibold text-zinc-500">Horas Extras Hoy</span>
+            <span className="text-xs font-semibold text-zinc-600">Horas Extras Hoy</span>
             <Sparkles className="h-4 w-4 text-amber-600" strokeWidth={1.5} />
           </div>
           <div className="text-2xl font-black text-amber-700 tracking-tight mt-1">
             {formatearHorasDecimales(metricas.metricasHorasHoy.horasExtraHoy)}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5">Cómputo con regla de &ge; 15 min</p>
-        </Card>
+          <div className="flex items-center justify-between mt-0.5">
+            <p className="text-[11px] text-zinc-400">
+              {metricas.metricasHorasHoy.empleadosConHorasExtrasHoy} empleado(s) con extras
+            </p>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-700 opacity-75 group-hover:opacity-100">
+              Ver <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
+        </button>
       </div>
 
       {/* SECCIÓN DE GRÁFICAS OPERATIVAS INTERACTIVAS */}
@@ -696,6 +777,384 @@ export function AnalyticsVista({ metricasIniciales }: AnalyticsVistaProps) {
           </CardContent>
         </Card>
       </div>
+
+      {/* Panel / Modal de Desglose de Tarjeta Interactiva */}
+      {tarjetaActiva && (
+        <div
+          onClick={() => setTarjetaActiva(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-end sm:justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white sm:rounded-2xl w-full max-w-2xl h-full sm:h-auto sm:max-h-[85vh] flex flex-col shadow-2xl border border-zinc-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            {/* Header del Modal */}
+            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-zinc-100 bg-zinc-50/70">
+              <div>
+                <div className="flex items-center gap-2">
+                  {tarjetaActiva === "SIN_CHECAR" && <UserX className="h-4 w-4 text-zinc-600" />}
+                  {tarjetaActiva === "PRESENTES" && <UserCheck className="h-4 w-4 text-emerald-600" />}
+                  {tarjetaActiva === "EN_DESCANSO" && <Coffee className="h-4 w-4 text-amber-600" />}
+                  {tarjetaActiva === "HORAS_EXTRAS" && <Sparkles className="h-4 w-4 text-amber-600" />}
+                  {tarjetaActiva === "RETARDOS" && <AlertCircle className="h-4 w-4 text-amber-600" />}
+                  <h3 className="text-sm font-bold text-zinc-900">
+                    {tarjetaActiva === "SIN_CHECAR" && "Sin Checar Hoy"}
+                    {tarjetaActiva === "PRESENTES" && "Presentes en el Taller"}
+                    {tarjetaActiva === "EN_DESCANSO" && "En Descanso"}
+                    {tarjetaActiva === "HORAS_EXTRAS" && "Horas Extras Hoy"}
+                    {tarjetaActiva === "RETARDOS" && "Retardos Hoy"}
+                  </h3>
+                  <Badge variant="outline" className="text-[10px] font-bold bg-white">
+                    {tarjetaActiva === "SIN_CHECAR" && `${detalleTarjetasHoy.sinChecarHoy.length} empleados`}
+                    {tarjetaActiva === "PRESENTES" && `${detalleTarjetasHoy.presentesEnTaller.length} empleados`}
+                    {tarjetaActiva === "EN_DESCANSO" && `${detalleTarjetasHoy.enDescanso.length} empleados`}
+                    {tarjetaActiva === "HORAS_EXTRAS" && `${detalleTarjetasHoy.horasExtrasHoy.length} empleados`}
+                    {tarjetaActiva === "RETARDOS" && `${detalleTarjetasHoy.retardosHoy.length} empleados`}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  {tarjetaActiva === "SIN_CHECAR" &&
+                    "Empleados con turno iniciado hoy que aún no registran entrada válida (excluye descansos e incidencias aprobadas)."}
+                  {tarjetaActiva === "PRESENTES" &&
+                    "Empleados con entrada registrada hoy cuya jornada continúa abierta sin salida final."}
+                  {tarjetaActiva === "EN_DESCANSO" &&
+                    "Empleados con inicio de descanso registrado y sin regreso capturado."}
+                  {tarjetaActiva === "HORAS_EXTRAS" &&
+                    "Empleados que han acumulado tiempo extraordinario hoy conforme a su horario vigente."}
+                  {tarjetaActiva === "RETARDOS" &&
+                    "Empleados cuya primera entrada válida superó la tolerancia de su horario laboral."}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => recargarMetricas(false)}
+                  disabled={isPendingRefresh}
+                  className="h-7 w-7 p-0 rounded-lg"
+                  title="Actualizar listado"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isPendingRefresh ? "animate-spin text-blue-600" : "text-zinc-500"}`} />
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setTarjetaActiva(null)}
+                  className="text-zinc-400 hover:text-zinc-700 p-1 rounded-lg hover:bg-zinc-100"
+                  aria-label="Cerrar listado"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Error de actualización si existiera */}
+            {errorRefresco && (
+              <div className="mx-5 mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700 flex items-center justify-between">
+                <span>{errorRefresco}</span>
+                <button
+                  type="button"
+                  onClick={() => recargarMetricas(false)}
+                  className="font-semibold underline"
+                >
+                  Reintentar
+                </button>
+              </div>
+            )}
+
+            {/* Contenido del listado */}
+            <div className="flex-1 overflow-y-auto p-5">
+              {isPendingRefresh && (
+                <div className="mb-3 flex items-center gap-1.5 text-[11px] text-blue-600 font-medium">
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                  Sincronizando con los marcajes más recientes...
+                </div>
+              )}
+
+              {/* A. SIN CHECAR HOY */}
+              {tarjetaActiva === "SIN_CHECAR" && (
+                detalleTarjetasHoy.sinChecarHoy.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    No hay empleados pendientes de entrada con turno iniciado en este momento.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-zinc-50 border-b border-zinc-200 text-[10px] uppercase text-zinc-500 font-semibold">
+                          <th className="py-2 px-3">Empleado</th>
+                          <th className="py-2 px-3">Entrada esperada</th>
+                          <th className="py-2 px-3">Horario</th>
+                          <th className="py-2 px-3 text-right">Estado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {detalleTarjetasHoy.sinChecarHoy.map((emp) => (
+                          <tr key={emp.empleadoId} className="hover:bg-zinc-50/70">
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-zinc-900">{emp.nombreCompleto}</p>
+                              <p className="text-[10px] text-zinc-400">
+                                {emp.numeroEmpleado} • {emp.puesto}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-zinc-800 whitespace-nowrap">
+                              {emp.horaEntradaProgramada}
+                              <span className="text-[10px] text-zinc-400 ml-1">
+                                (+{emp.toleranciaMinutos}m)
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium ${
+                                emp.origenHorario === "INDIVIDUAL"
+                                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                                  : "bg-zinc-100 text-zinc-600 border-zinc-200"
+                              }`}>
+                                {emp.origenHorario === "INDIVIDUAL" ? "Individual" : "General"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              {emp.enViajeAutorizado ? (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                                  Permiso viaje
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-700 border border-zinc-200">
+                                  Sin entrada
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+
+              {/* B. PRESENTES EN EL TALLER */}
+              {tarjetaActiva === "PRESENTES" && (
+                detalleTarjetasHoy.presentesEnTaller.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    No hay empleados con jornada abierta en este momento.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-zinc-50 border-b border-zinc-200 text-[10px] uppercase text-zinc-500 font-semibold">
+                          <th className="py-2 px-3">Empleado</th>
+                          <th className="py-2 px-3">Entrada</th>
+                          <th className="py-2 px-3">Horario</th>
+                          <th className="py-2 px-3 text-right">Situación</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {detalleTarjetasHoy.presentesEnTaller.map((emp) => {
+                          const origen = clasificarOrigenMarcaje({ metodoRegistro: emp.metodoRegistro });
+                          return (
+                            <tr key={emp.empleadoId} className="hover:bg-zinc-50/70">
+                              <td className="py-2.5 px-3">
+                                <p className="font-semibold text-zinc-900">{emp.nombreCompleto}</p>
+                                <p className="text-[10px] text-zinc-400">
+                                  {emp.numeroEmpleado} • {emp.puesto}
+                                </p>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span className="font-mono font-semibold text-zinc-800 block">
+                                  {formatearHoraMerida(emp.horaEntrada)}
+                                </span>
+                                <span className="text-[9px] text-zinc-400">{origen.etiqueta}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-zinc-600 whitespace-nowrap">
+                                {emp.horarioAsignado}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {emp.enDescansoActualmente ? (
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                                      En descanso
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      En turno
+                                    </span>
+                                  )}
+                                  {emp.esRetardo && (
+                                    <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                                      +{emp.minutosRetardo}m
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+
+              {/* C. EN DESCANSO */}
+              {tarjetaActiva === "EN_DESCANSO" && (
+                detalleTarjetasHoy.enDescanso.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    Ningún empleado se encuentra en pausa de descanso en este momento.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-zinc-50 border-b border-zinc-200 text-[10px] uppercase text-zinc-500 font-semibold">
+                          <th className="py-2 px-3">Empleado</th>
+                          <th className="py-2 px-3">Entrada</th>
+                          <th className="py-2 px-3">Inicio descanso</th>
+                          <th className="py-2 px-3 text-right">Horario</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {detalleTarjetasHoy.enDescanso.map((emp) => (
+                          <tr key={emp.empleadoId} className="hover:bg-zinc-50/70">
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-zinc-900">{emp.nombreCompleto}</p>
+                              <p className="text-[10px] text-zinc-400">
+                                {emp.numeroEmpleado} • {emp.puesto}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-zinc-600 whitespace-nowrap">
+                              {formatearHoraMerida(emp.horaEntrada)}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-semibold text-amber-800 whitespace-nowrap">
+                              {formatearHoraMerida(emp.horaInicioDescanso)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-zinc-600 whitespace-nowrap">
+                              {emp.horarioAsignado}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+
+              {/* D. HORAS EXTRAS HOY */}
+              {tarjetaActiva === "HORAS_EXTRAS" && (
+                detalleTarjetasHoy.horasExtrasHoy.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    No se han registrado horas extras acumuladas el día de hoy.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-zinc-50 border-b border-zinc-200 text-[10px] uppercase text-zinc-500 font-semibold">
+                          <th className="py-2 px-3">Empleado</th>
+                          <th className="py-2 px-3">Horario asignado</th>
+                          <th className="py-2 px-3">Entrada / Salida</th>
+                          <th className="py-2 px-3 text-right">Tiempo extra</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {detalleTarjetasHoy.horasExtrasHoy.map((emp) => (
+                          <tr key={emp.empleadoId} className="hover:bg-zinc-50/70">
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-zinc-900">{emp.nombreCompleto}</p>
+                              <p className="text-[10px] text-zinc-400">
+                                {emp.numeroEmpleado} • {emp.puesto}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span className="text-zinc-700 block">{emp.horarioAsignado}</span>
+                              <span className="text-[9px] text-zinc-400">
+                                {emp.origenHorario === "INDIVIDUAL" ? "Horario individual" : "Horario general"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-zinc-700 whitespace-nowrap">
+                              {formatearHoraMerida(emp.horaEntrada)} — {formatearHoraMerida(emp.horaSalida)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <span className="font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                                +{formatearMinutosAHoras(emp.minutosExtra)}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+
+              {/* E. RETARDOS HOY */}
+              {tarjetaActiva === "RETARDOS" && (
+                detalleTarjetasHoy.retardosHoy.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    Sin retardos registrados el día de hoy.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-zinc-50 border-b border-zinc-200 text-[10px] uppercase text-zinc-500 font-semibold">
+                          <th className="py-2 px-3">Empleado</th>
+                          <th className="py-2 px-3">Entrada programada</th>
+                          <th className="py-2 px-3">Entrada real</th>
+                          <th className="py-2 px-3 text-right">Retraso</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {detalleTarjetasHoy.retardosHoy.map((emp) => (
+                          <tr key={emp.empleadoId} className="hover:bg-zinc-50/70">
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-zinc-900">{emp.nombreCompleto}</p>
+                              <p className="text-[10px] text-zinc-400">
+                                {emp.numeroEmpleado} • {emp.puesto}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-zinc-700 whitespace-nowrap">
+                              {emp.horaEntradaProgramada}
+                              <span className="text-[10px] text-zinc-400 ml-1">
+                                (tol. {emp.toleranciaMinutos}m)
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-semibold text-zinc-900 whitespace-nowrap">
+                              {formatearHoraMerida(emp.horaEntradaReal)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <span className="font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                                +{emp.minutosRetardo} min
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 border-t border-zinc-100 bg-zinc-50/40 flex items-center justify-between text-[11px] text-zinc-500">
+              <span>
+                {ultimoRefresco && mounted
+                  ? `Actualizado: ${ultimoRefresco.toLocaleTimeString("es-MX", { timeZone: "America/Merida", hour: "2-digit", minute: "2-digit" })}`
+                  : "Sincronización en tiempo real activa"}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setTarjetaActiva(null)}
+                className="rounded-xl text-xs h-7 px-3"
+              >
+                Cerrar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Vista Previa de Selfie Facial */}
       {fotoModalUrl && (

@@ -12,11 +12,21 @@ import {
 import {
   obtenerFechaHoyMerida,
   obtenerInicioDiaMeridaEnUtc,
+  obtenerMinutosDelDiaMerida,
   obtenerRangoMesMeridaEnUtc,
   sumarDiasAFecha,
   formatearHorasDecimales,
 } from "@/lib/utils/fechas-laborales";
 import { obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
+import { obtenerHorariosIndividuales } from "@/features/horarios/actions";
+import {
+  indexarHorariosPorEmpleado,
+  resolverHorarioEfectivoEmpleado,
+} from "@/lib/horarios/resolver-horario";
+import {
+  clasificarPersonalHoy,
+  type DetalleTarjetasAnalyticsHoy,
+} from "@/lib/analytics/clasificar-jornada-hoy";
 
 export interface MetricasDashboard {
   resumenPersonal: {
@@ -32,7 +42,9 @@ export interface MetricasDashboard {
     horasOrdinariasHoy: number;
     horasExtraHoy: number;
     retardosHoy: number;
+    empleadosConHorasExtrasHoy: number;
   };
+  detalleTarjetasHoy: DetalleTarjetasAnalyticsHoy;
   distribucionPersonal: {
     etiqueta: string;
     cantidad: number;
@@ -112,17 +124,26 @@ export async function obtenerMetricasDashboard(): Promise<{
       longitud: Number(config?.longitud) || -99.133209,
     };
 
-    // 3. Obtener permisos de viaje extraordinarios vigentes hoy
-    const { data: permisosViaje } = await adminClient
-      .from("ubicaciones_extraordinarias")
-      .select("empleado_id")
-      .eq("activo", true)
-      .lte("fecha_inicio", hoyStr)
-      .gte("fecha_fin", hoyStr);
+    // 3. Obtener permisos de viaje extraordinarios e incidencias aprobadas vigentes hoy
+    const [{ data: permisosViaje }, { data: incidenciasHoy }] = await Promise.all([
+      adminClient
+        .from("ubicaciones_extraordinarias")
+        .select("empleado_id")
+        .eq("activo", true)
+        .lte("fecha_inicio", hoyStr)
+        .gte("fecha_fin", hoyStr),
+      adminClient
+        .from("incidencias_empleado")
+        .select("empleado_id")
+        .eq("estado", "APROBADA")
+        .lte("fecha_inicio", hoyStr)
+        .gte("fecha_fin", hoyStr),
+    ]);
 
     const empleadosEnViajeIds = new Set((permisosViaje || []).map((p) => p.empleado_id));
+    const incidenciasAprobadasHoyIds = new Set((incidenciasHoy || []).map((i) => i.empleado_id));
 
-    // 4. Obtener asistencias de los últimos 7 días (anclado a America/Merida)
+    // 4. Obtener asistencias de los últimos 7 días (anclado a America/Merida, excluyendo anuladas)
     const inicioSemanaUtc = obtenerInicioDiaMeridaEnUtc(hace7DiasStr);
     const { data: asistenciasSemana, error: asisError } = await adminClient
       .from("asistencias")
@@ -142,25 +163,27 @@ export async function obtenerMetricasDashboard(): Promise<{
         )
       `)
       .gte("fecha_hora", inicioSemanaUtc)
+      .neq("estado", "ANULADA")
       .order("fecha_hora", { ascending: false });
 
     if (asisError) throw asisError;
     const todasAsistencias = asistenciasSemana || [];
 
-    // 4.5. Obtener configuración dinámica del horario laboral del taller
-    const horarioConfig = await obtenerHorarioLaboralConfig();
+    // 4.5. Obtener horario general y horarios individuales vigentes
+    const [horarioConfig, horariosIndRes] = await Promise.all([
+      obtenerHorarioLaboralConfig(),
+      obtenerHorariosIndividuales(),
+    ]);
+    const horariosIndividuales = horariosIndRes.horarios;
+    const mapaHorariosInd = indexarHorariosPorEmpleado(horariosIndividuales);
 
-    // Separar asistencias de hoy vs semana conforme a America/Merida
+    // Separar asistencias de hoy conforme a America/Merida
     const asistenciasHoy = todasAsistencias.filter((a) => obtenerFechaHoyMerida(a.fecha_hora) === hoyStr);
 
     // Agrupar eventos de hoy por empleado
-    const ultimoEventoPorEmpleado = new Map<string, any>();
     const eventosHoyPorEmpleado = new Map<string, EventoAsistenciaSimple[]>();
 
     for (const a of asistenciasHoy) {
-      if (!ultimoEventoPorEmpleado.has(a.empleado_id)) {
-        ultimoEventoPorEmpleado.set(a.empleado_id, a);
-      }
       if (!eventosHoyPorEmpleado.has(a.empleado_id)) {
         eventosHoyPorEmpleado.set(a.empleado_id, []);
       }
@@ -175,60 +198,47 @@ export async function obtenerMetricasDashboard(): Promise<{
       });
     }
 
-    let presentesHoy = 0;
-    let enDescansoHoy = 0;
-    let salieronHoy = 0;
-    let enViajeHoy = 0;
-    let entradasATiempo = 0;
-    let retardosHoy = 0;
-    let horasOrdinariasHoyTotal = 0;
-    let horasExtraHoyTotal = 0;
+    // Clasificación única y compartida para tarjetas y listados desplegables
+    const minutosActualesMerida = obtenerMinutosDelDiaMerida(new Date());
+    const clasificacionHoy = clasificarPersonalHoy({
+      empleadosActivos: listaEmpleados.map((e) => ({
+        id: e.id,
+        numero_empleado: e.numero_empleado,
+        nombre: e.nombre,
+        apellidos: e.apellidos,
+        puesto: e.puesto,
+        fecha_ingreso: e.fecha_ingreso,
+      })),
+      eventosHoyPorEmpleado,
+      incidenciasAprobadasHoyIds,
+      empleadosEnViajeIds,
+      horariosIndividuales,
+      horarioGeneral: horarioConfig,
+      hoyStr,
+      minutosActualesMerida,
+    });
 
-    // Analizar empleados activos
-    for (const emp of listaEmpleados) {
-      const ultimo = ultimoEventoPorEmpleado.get(emp.id);
+    const {
+      presentesHoy,
+      laborandoEnSedeHoy,
+      enDescansoHoy,
+      salieronHoy,
+      sinChecarHoy: sinMarcajeHoy,
+      enViajeHoy,
+      tasaPuntualidad,
+      retardosHoy,
+      horasOrdinariasHoy: horasOrdinariasHoyTotal,
+      horasExtraHoy: horasExtraHoyTotal,
+      empleadosConHorasExtrasHoy,
+    } = clasificacionHoy.conteos;
 
-      if (ultimo) {
-        const ev = ultimo.tipo_evento_original;
-        if (ev === "ENTRADA" || ev === "FIN_DESCANSO") {
-          presentesHoy += 1;
-        } else if (ev === "INICIO_DESCANSO") {
-          enDescansoHoy += 1;
-        } else if (ev === "SALIDA") {
-          salieronHoy += 1;
-        }
-
-        if (empleadosEnViajeIds.has(emp.id)) {
-          enViajeHoy += 1;
-        }
-      }
-
-      // Procesar jornada con motor LFT y configuración dinámica de horario laboral
-      const eventosEmp = eventosHoyPorEmpleado.get(emp.id);
-      if (eventosEmp && eventosEmp.length > 0) {
-        const jornada = procesarJornadaDiaria(eventosEmp, hoyStr, horarioConfig);
-        horasOrdinariasHoyTotal += jornada.horasOrdinarias;
-        horasExtraHoyTotal += (jornada.horasExtraDobles + jornada.horasExtraTriples);
-        if (jornada.esRetardo) {
-          retardosHoy += 1;
-        } else if (jornada.entrada) {
-          entradasATiempo += 1;
-        }
-      }
-    }
-
-    const sinMarcajeHoy = Math.max(0, totalActivos - (presentesHoy + enDescansoHoy + salieronHoy));
-    const totalEntradas = entradasATiempo + retardosHoy;
-    const tasaPuntualidad =
-      totalEntradas > 0 ? Math.round((entradasATiempo / totalEntradas) * 100) : 100;
-
-    // Calcular distribución para gráfica Donut
+    // Calcular distribución para gráfica Donut (sin doble conteo entre taller y descanso)
     const totalConsiderado = totalActivos || 1;
     const distribucionPersonal = [
       {
         etiqueta: "En Taller",
-        cantidad: presentesHoy,
-        porcentaje: Math.round((presentesHoy / totalConsiderado) * 100),
+        cantidad: laborandoEnSedeHoy,
+        porcentaje: Math.round((laborandoEnSedeHoy / totalConsiderado) * 100),
         color: "#10B981", // Emerald 500
       },
       {
@@ -290,11 +300,17 @@ export async function obtenerMetricasDashboard(): Promise<{
       let retardos = 0;
       let horasTotalesDia = 0;
 
-      for (const [_, evs] of eventosPorEmpDia.entries()) {
-        const j = procesarJornadaDiaria(evs, fStr, horarioConfig);
+      for (const [empIdDia, evs] of eventosPorEmpDia.entries()) {
+        const horarioEmpDia = resolverHorarioEfectivoEmpleado({
+          empleadoId: empIdDia,
+          fecha: fStr,
+          horariosIndividuales: mapaHorariosInd.get(empIdDia) || [],
+          horarioGeneral: horarioConfig,
+        });
+        const j = procesarJornadaDiaria(evs, fStr, horarioEmpDia.config, hoyStr);
         if (j.esRetardo) retardos += 1;
         else if (j.entrada) aTiempo += 1;
-        horasTotalesDia += (j.horasOrdinarias + j.horasExtraDobles + j.horasExtraTriples);
+        horasTotalesDia += j.horasEfectivas ?? (j.horasOrdinarias + j.horasExtraDobles + j.horasExtraTriples);
       }
 
       const presentesTotales = eventosPorEmpDia.size;
@@ -345,7 +361,9 @@ export async function obtenerMetricasDashboard(): Promise<{
           horasOrdinariasHoy: parseFloat(horasOrdinariasHoyTotal.toFixed(1)),
           horasExtraHoy: parseFloat(horasExtraHoyTotal.toFixed(1)),
           retardosHoy,
+          empleadosConHorasExtrasHoy,
         },
+        detalleTarjetasHoy: clasificacionHoy.detalleTarjetas,
         distribucionPersonal,
         tendenciaSemanal,
         ultimosMarcajes,
@@ -524,6 +542,7 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
       .eq("empleado_id", empTarget.id)
       .gte("fecha_hora", inicioUtc)
       .lt("fecha_hora", finExclusivoUtc)
+      .neq("estado", "ANULADA")
       .order("fecha_hora", { ascending: true });
 
     if (asisError) throw asisError;
@@ -561,8 +580,12 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
       mapaEventosDia.get(dStr)!.push(a);
     }
 
-    // 5.5 Obtener configuración de horario laboral del taller y regla de horas extras
-    const horarioConfig = await obtenerHorarioLaboralConfig();
+    // 5.5 Obtener configuración de horario general y horarios individuales del empleado
+    const [horarioConfig, horariosEmpRes] = await Promise.all([
+      obtenerHorarioLaboralConfig(),
+      obtenerHorariosIndividuales(empTarget.id),
+    ]);
+    const horariosEmpTarget = horariosEmpRes.horarios;
 
     // 6. Construir los días del calendario
     const diasCalendario: DiaCalendarioInfo[] = [];
@@ -581,8 +604,16 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
 
       const esHoy = diaFechaStr === hoyStr;
       const esFuturo = diaFechaStr > hoyStr;
-      const infoRegimenDia = evaluarConfiguracionPorDiaSemana(diaSemana, horarioConfig);
-      const esDescanso = infoRegimenDia.esDescanso;
+      const horarioEfectivoDia = resolverHorarioEfectivoEmpleado({
+        empleadoId: empTarget.id,
+        fecha: diaFechaStr,
+        horariosIndividuales: horariosEmpTarget,
+        horarioGeneral: horarioConfig,
+      });
+      const infoRegimenDia = horarioEfectivoDia.config
+        ? evaluarConfiguracionPorDiaSemana(diaSemana, horarioEfectivoDia.config)
+        : null;
+      const esDescanso = infoRegimenDia ? infoRegimenDia.esDescanso : false;
 
       const eventosRaw = mapaEventosDia.get(diaFechaStr) || [];
       const eventosSimples: EventoAsistenciaSimple[] = eventosRaw.map((a) => {
@@ -597,7 +628,12 @@ export async function obtenerDatosRegistroJornadaDashboard(params?: {
         };
       });
 
-      const jornadaCalculada = procesarJornadaDiaria(eventosSimples, diaFechaStr, horarioConfig);
+      const jornadaCalculada = procesarJornadaDiaria(
+        eventosSimples,
+        diaFechaStr,
+        horarioEfectivoDia.config,
+        hoyStr
+      );
 
       // Mapear eventos detallados con geocerca y número de marcaje 1..4
       const eventosDetalle: EventoMarcajeDetalle[] = eventosRaw.map((a, idx) => {

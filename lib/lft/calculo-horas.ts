@@ -3,7 +3,10 @@
  * Cumplimiento del Art. 132 fr. XXXIV, Arts. 60, 61, 66, 67 y 68.
  */
 
-import { obtenerMinutosDelDiaMerida } from "../utils/fechas-laborales";
+import {
+  obtenerFechaHoyMerida,
+  obtenerMinutosDelDiaMerida,
+} from "../utils/fechas-laborales";
 
 export interface EventoAsistenciaSimple {
   tipoEvento: "ENTRADA" | "INICIO_DESCANSO" | "FIN_DESCANSO" | "SALIDA";
@@ -35,6 +38,9 @@ export interface JornadaDiariaCalculada {
   esRetardo: boolean;
   minutosRetardo: number;
   estadoJornada: "COMPLETA" | "EN_CURSO" | "INCOMPLETA" | "SIN_REGISTROS";
+  sinHorarioAsignado?: boolean;
+  origenHorario?: "INDIVIDUAL" | "GENERAL" | "SIN_HORARIO";
+  nombreHorario?: string;
 }
 
 export interface ResumenSemanalLFT {
@@ -223,15 +229,25 @@ const TOPE_HORAS_DOBLES_SEMANAL = 9; // LFT Art. 66 y 68: Máximo 9 horas extras
 export function procesarJornadaDiaria(
   eventosDelDia: EventoAsistenciaSimple[],
   fechaDiaStr: string,
-  configHorario: HorarioLaboralConfig = HORARIO_LABORAL_DEFAULT
+  configHorario: HorarioLaboralConfig | null = HORARIO_LABORAL_DEFAULT,
+  fechaReferenciaMerida?: string
 ): JornadaDiariaCalculada {
   let entrada: EventoAsistenciaSimple | null = null;
   let inicioDescanso: EventoAsistenciaSimple | null = null;
   let finDescanso: EventoAsistenciaSimple | null = null;
   let salida: EventoAsistenciaSimple | null = null;
 
+  // Regla 4 y 5: Filtrar estrictamente eventos con timestamp válido que pertenezcan a `fechaDiaStr`
+  // en America/Merida para evitar mezclar marcajes de días diferentes.
+  const eventosValidosDelDia = eventosDelDia.filter((ev) => {
+    if (!ev || !ev.fechaHora) return false;
+    const ms = new Date(ev.fechaHora).getTime();
+    if (!Number.isFinite(ms)) return false;
+    return obtenerFechaHoyMerida(ev.fechaHora) === fechaDiaStr;
+  });
+
   // Ordenar cronológicamente
-  const ordenados = [...eventosDelDia].sort(
+  const ordenados = [...eventosValidosDelDia].sort(
     (a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime()
   );
 
@@ -239,7 +255,7 @@ export function procesarJornadaDiaria(
     if (ev.tipoEvento === "ENTRADA" && !entrada) entrada = ev;
     else if (ev.tipoEvento === "INICIO_DESCANSO" && !inicioDescanso) inicioDescanso = ev;
     else if (ev.tipoEvento === "FIN_DESCANSO" && !finDescanso) finDescanso = ev;
-    else if (ev.tipoEvento === "SALIDA") salida = ev; // Si hay varias salidas, toma la última
+    else if (ev.tipoEvento === "SALIDA") salida = ev; // Si hay varias salidas válidas ese día, toma la última
   }
 
   // Evaluar de forma inteligente qué régimen aplica para el día de la semana
@@ -247,13 +263,20 @@ export function procesarJornadaDiaria(
   const diaObj = new Date(Date.UTC(anio, mes - 1, dia, 12, 0, 0));
   const diaSemana = diaObj.getUTCDay(); // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
 
-  const infoRegimenDia = evaluarConfiguracionPorDiaSemana(diaSemana, configHorario);
-  const horaEntradaProgramadaMin = convertirHoraAMinutos(infoRegimenDia.horaEntrada);
-  const horaSalidaProgramadaMin = convertirHoraAMinutos(infoRegimenDia.horaSalida);
-  const toleranciaEntradaMin = infoRegimenDia.toleranciaMinutos;
-  const esDiaDescanso = infoRegimenDia.esDescanso;
+  const sinHorarioAsignado = configHorario === null;
+  const infoRegimenDia = configHorario
+    ? evaluarConfiguracionPorDiaSemana(diaSemana, configHorario)
+    : null;
+  const horaEntradaProgramadaMin = infoRegimenDia
+    ? convertirHoraAMinutos(infoRegimenDia.horaEntrada)
+    : 0;
+  const horaSalidaProgramadaMin = infoRegimenDia
+    ? convertirHoraAMinutos(infoRegimenDia.horaSalida)
+    : 0;
+  const toleranciaEntradaMin = infoRegimenDia ? infoRegimenDia.toleranciaMinutos : 0;
+  const esDiaDescanso = infoRegimenDia ? infoRegimenDia.esDescanso : false;
 
-  // Si no hay entrada
+  // Regla 1: Si no hay entrada válida, 0 horas efectivas y 0 extras (sin importar otros eventos huérfanos)
   if (!entrada) {
     return {
       fecha: fechaDiaStr,
@@ -271,54 +294,33 @@ export function procesarJornadaDiaria(
       esRetardo: false,
       minutosRetardo: 0,
       estadoJornada: "SIN_REGISTROS",
+      sinHorarioAsignado,
     };
   }
 
   // Evaluar retardo en zona horaria America/Merida frente al horario programado
   const minutosEntrada = obtenerMinutosDelDiaMerida(entrada.fechaHora);
   const limiteTolerancia = horaEntradaProgramadaMin + toleranciaEntradaMin;
-  const esRetardo = !esDiaDescanso && minutosEntrada > limiteTolerancia;
-  const minutosRetardo = esRetardo ? minutosEntrada - horaEntradaProgramadaMin : 0;
+  const esRetardo =
+    !sinHorarioAsignado && !esDiaDescanso && minutosEntrada > limiteTolerancia;
+  const minutosRetardo = esRetardo ? Math.max(0, minutosEntrada - horaEntradaProgramadaMin) : 0;
 
-  // Si aún no hay salida (Jornada en curso)
+  const hoyMerida = fechaReferenciaMerida || obtenerFechaHoyMerida();
+
+  // Reglas 3, 5 y 6: Si no existe salida válida, NO inventar hora de finalización ni generar horas ficticias.
+  // Si el día ya pasó es jornada INCOMPLETA (0 h); si es hoy es jornada abierta EN_CURSO (0 h hasta cierre).
   if (!salida) {
-    let minutosEfectivosEnCurso = 0;
-    let minutosDescansoEnCurso = 0;
-    const ahora = new Date();
-    const tiempoEntrada = new Date(entrada.fechaHora).getTime();
-
-    if (!isNaN(tiempoEntrada) && ahora.getTime() > tiempoEntrada) {
-      if (inicioDescanso && finDescanso) {
-        const msDesc =
-          new Date(finDescanso.fechaHora).getTime() - new Date(inicioDescanso.fechaHora).getTime();
-        minutosDescansoEnCurso = Math.max(0, Math.floor(msDesc / (1000 * 60)));
-      } else if (inicioDescanso && !finDescanso) {
-        const msDesc = ahora.getTime() - new Date(inicioDescanso.fechaHora).getTime();
-        minutosDescansoEnCurso = Math.max(0, Math.floor(msDesc / (1000 * 60)));
-      }
-
-      const msTranscurridos = ahora.getTime() - tiempoEntrada;
-      const minutosTranscurridos = Math.max(0, Math.floor(msTranscurridos / (1000 * 60)));
-      minutosEfectivosEnCurso = Math.max(0, minutosTranscurridos - minutosDescansoEnCurso);
-    }
-
-    // Horas extras en curso si ya transcurrió el horario laboral estipulado
-    let minutosExtraEnCurso = 0;
-    if (esDiaDescanso) {
-      minutosExtraEnCurso = minutosEfectivosEnCurso;
-    } else {
-      const minutosAhoraMerida = obtenerMinutosDelDiaMerida(ahora);
-      if (minutosAhoraMerida > horaSalidaProgramadaMin) {
-        const excesoSobreSalida = minutosAhoraMerida - horaSalidaProgramadaMin;
-        minutosExtraEnCurso = Math.min(minutosEfectivosEnCurso, excesoSobreSalida);
+    let minutosDescansoRegistrados = 0;
+    if (inicioDescanso && finDescanso) {
+      const tIniDesc = new Date(inicioDescanso.fechaHora).getTime();
+      const tFinDesc = new Date(finDescanso.fechaHora).getTime();
+      if (Number.isFinite(tIniDesc) && Number.isFinite(tFinDesc) && tFinDesc > tIniDesc) {
+        minutosDescansoRegistrados = Math.min(1440, Math.floor((tFinDesc - tIniDesc) / (1000 * 60)));
       }
     }
 
-    const horasEfectivasEnCurso = parseFloat((minutosEfectivosEnCurso / 60).toFixed(2));
-    const horasExtraEnCurso = parseFloat((minutosExtraEnCurso / 60).toFixed(2));
-    const horasOrdinariasEnCurso = parseFloat(Math.max(0, horasEfectivasEnCurso - horasExtraEnCurso).toFixed(2));
-    const horasExtraDoblesEnCurso = Math.min(horasExtraEnCurso, 3);
-    const horasExtraTriplesEnCurso = parseFloat(Math.max(0, horasExtraEnCurso - 3).toFixed(2));
+    const estadoAbierto: "EN_CURSO" | "INCOMPLETA" =
+      fechaDiaStr === hoyMerida ? "EN_CURSO" : "INCOMPLETA";
 
     return {
       fecha: fechaDiaStr,
@@ -326,51 +328,87 @@ export function procesarJornadaDiaria(
       inicioDescanso,
       finDescanso,
       salida: null,
-      minutosTrabajadosEfectivos: minutosEfectivosEnCurso,
-      horasEfectivas: horasEfectivasEnCurso,
-      minutosDescanso: minutosDescansoEnCurso,
-      horasOrdinarias: horasOrdinariasEnCurso,
-      horasExtra: horasExtraEnCurso,
-      horasExtraDobles: horasExtraDoblesEnCurso,
-      horasExtraTriples: horasExtraTriplesEnCurso,
+      minutosTrabajadosEfectivos: 0,
+      horasEfectivas: 0,
+      minutosDescanso: minutosDescansoRegistrados,
+      horasOrdinarias: 0,
+      horasExtra: 0,
+      horasExtraDobles: 0,
+      horasExtraTriples: 0,
       esRetardo,
       minutosRetardo,
-      estadoJornada: "EN_CURSO",
+      estadoJornada: estadoAbierto,
+      sinHorarioAsignado,
     };
   }
 
-  // Calcular tiempo bruto entre entrada y salida
-  const msBrutos = new Date(salida.fechaHora).getTime() - new Date(entrada.fechaHora).getTime();
-  const minutosBrutos = Math.max(0, Math.floor(msBrutos / (1000 * 60)));
+  // Reglas 7 y 9: Validar intervalo real [entrada, salida] dentro del mismo día sin duraciones negativas ni absurdas
+  const tEntrada = new Date(entrada.fechaHora).getTime();
+  const tSalida = new Date(salida.fechaHora).getTime();
+  if (!Number.isFinite(tEntrada) || !Number.isFinite(tSalida) || tSalida <= tEntrada) {
+    return {
+      fecha: fechaDiaStr,
+      entrada,
+      inicioDescanso,
+      finDescanso,
+      salida,
+      minutosTrabajadosEfectivos: 0,
+      horasEfectivas: 0,
+      minutosDescanso: 0,
+      horasOrdinarias: 0,
+      horasExtra: 0,
+      horasExtraDobles: 0,
+      horasExtraTriples: 0,
+      esRetardo,
+      minutosRetardo,
+      estadoJornada: "INCOMPLETA",
+      sinHorarioAsignado,
+    };
+  }
 
-  // Calcular tiempo de descanso/comida
+  const msBrutos = tSalida - tEntrada;
+  const minutosBrutos = Math.min(1440, Math.max(0, Math.floor(msBrutos / (1000 * 60))));
+
+  // Regla 8: Descontar únicamente descansos válidos contenidos dentro de la jornada [entrada, salida]
   let minutosDescanso = 0;
   if (inicioDescanso && finDescanso) {
-    const msDescanso =
-      new Date(finDescanso.fechaHora).getTime() - new Date(inicioDescanso.fechaHora).getTime();
-    minutosDescanso = Math.max(0, Math.floor(msDescanso / (1000 * 60)));
+    const tIniDesc = new Date(inicioDescanso.fechaHora).getTime();
+    const tFinDesc = new Date(finDescanso.fechaHora).getTime();
+    if (
+      Number.isFinite(tIniDesc) &&
+      Number.isFinite(tFinDesc) &&
+      tFinDesc > tIniDesc &&
+      tIniDesc >= tEntrada &&
+      tFinDesc <= tSalida
+    ) {
+      minutosDescanso = Math.min(minutosBrutos, Math.floor((tFinDesc - tIniDesc) / (1000 * 60)));
+    }
   }
 
   // Tiempo efectivo trabajado (Bruto - Descanso)
   const minutosEfectivos = Math.max(0, minutosBrutos - minutosDescanso);
   const horasEfectivas = parseFloat((minutosEfectivos / 60).toFixed(2));
 
-  // EVALUACIÓN DE HORAS EXTRAS:
-  // Se toman como referencia después del horario laboral estipulado.
+  // EVALUACIÓN DE HORAS EXTRAS (respetando horario efectivo y umbral configurado)
   let minutosExtraDia = 0;
 
-  if (esDiaDescanso) {
-    // Si laboró en su día de descanso oficial, todas las horas son extraordinarias / descanso laborado
-    minutosExtraDia = minutosEfectivos;
-  } else {
-    const minutosSalida = obtenerMinutosDelDiaMerida(salida.fechaHora);
-    const diferenciaSobreSalida = minutosSalida - horaSalidaProgramadaMin;
-
-    // Cualquier tiempo laborado posterior al horario de salida estipulado cuenta como horas extras
-    if (diferenciaSobreSalida > 0) {
-      minutosExtraDia = Math.min(minutosEfectivos, diferenciaSobreSalida);
+  if (!sinHorarioAsignado && configHorario) {
+    if (esDiaDescanso) {
+      // Si laboró en su día de descanso oficial, todas las horas efectivas son extraordinarias
+      minutosExtraDia = minutosEfectivos;
     } else {
-      minutosExtraDia = 0;
+      const minutosSalida = obtenerMinutosDelDiaMerida(salida.fechaHora);
+      const diferenciaSobreSalida = minutosSalida - horaSalidaProgramadaMin;
+      const umbralExtras = Math.max(
+        0,
+        configHorario.horasExtras?.minutosMinimosToleranciaSalida ?? 15
+      );
+
+      if (diferenciaSobreSalida > 0 && diferenciaSobreSalida >= umbralExtras) {
+        minutosExtraDia = Math.min(minutosEfectivos, diferenciaSobreSalida);
+      } else {
+        minutosExtraDia = 0;
+      }
     }
   }
 
@@ -403,6 +441,7 @@ export function procesarJornadaDiaria(
     esRetardo,
     minutosRetardo,
     estadoJornada,
+    sinHorarioAsignado,
   };
 }
 
@@ -479,8 +518,8 @@ export function consolidarPeriodoLFT(
   return {
     jornadasAjustadas,
     resumen: {
-      horasEfectivasTotales: parseFloat(totalEfectivas.toFixed(2)),
-      horasOrdinariasTotales: parseFloat(totalOrdinarias.toFixed(2)),
+      horasEfectivasTotales: parseFloat((minutosEfectivosTotales / 60).toFixed(2)),
+      horasOrdinariasTotales: parseFloat((minutosOrdinariosTotales / 60).toFixed(2)),
       horasExtraTotales: parseFloat((totalDobles + totalTriples).toFixed(2)),
       horasExtraDoblesTotales: parseFloat(totalDobles.toFixed(2)),
       horasExtraTriplesTotales: parseFloat(totalTriples.toFixed(2)),

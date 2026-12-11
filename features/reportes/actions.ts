@@ -10,6 +10,12 @@ import {
   type ResumenSemanalLFT,
 } from "@/lib/lft/calculo-horas";
 import { obtenerConfiguracionTaller, obtenerHorarioLaboralConfig } from "@/features/configuracion/actions";
+import { obtenerHorariosIndividuales } from "@/features/horarios/actions";
+import {
+  indexarHorariosPorEmpleado,
+  resolverHorarioEfectivoEmpleado,
+} from "@/lib/horarios/resolver-horario";
+import { extraerMetadatosOrigenAsistencia } from "@/lib/asistencias/origen-marcaje";
 import { generarLibroExcelAsistencias, type MarcajeDetalladoExcel, type ModificacionAuditoriaExcel } from "./services/generador-excel";
 import { obtenerFechaHoyMerida, obtenerRangoFechasMeridaEnUtc } from "@/lib/utils/fechas-laborales";
 
@@ -93,6 +99,7 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
       .in("empleado_id", empIds)
       .gte("fecha_hora", inicioUtc)
       .lt("fecha_hora", finExclusivoUtc)
+      .neq("estado", "ANULADA")
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {
@@ -121,13 +128,12 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
         mapaDias.set(fechaDia, []);
       }
 
-      const meta = a.metadatos_origen as any;
+      const metaOrigen = extraerMetadatosOrigenAsistencia(a.metadatos_origen, a.justificacion);
       mapaDias.get(fechaDia)!.push({
-        tipoEvento: a.tipo_evento_original as any,
+        tipoEvento: (a.tipo_evento_original === "MARCAJE" ? "ENTRADA" : a.tipo_evento_original) as any,
         fechaHora: a.fecha_hora,
         metodoRegistro: a.metodo_registro,
-        fotoUrl: meta?.foto_verificacion || null,
-        motivoAjuste: meta?.motivo_ajuste || a.justificacion || null,
+        ...metaOrigen,
       });
     }
 
@@ -138,16 +144,37 @@ export async function obtenerReporteInspeccionSTPS(filtros: {
     let totTri = 0;
     let totRet = 0;
 
-    const horarioConfig = await obtenerHorarioLaboralConfig();
+    const [horarioConfig, horariosIndRes] = await Promise.all([
+      obtenerHorarioLaboralConfig(),
+      obtenerHorariosIndividuales(),
+    ]);
+    const mapaHorariosInd = indexarHorariosPorEmpleado(horariosIndRes.horarios);
+    const hoyMerida = obtenerFechaHoyMerida();
     const reportesEmpleados: ReporteEmpleadoLFT[] = [];
 
     for (const emp of empleados) {
       const mapaDias = mapaEventos.get(emp.id) || new Map();
+      const horariosEmp = mapaHorariosInd.get(emp.id) || [];
       const jornadasSinConsolidar: JornadaDiariaCalculada[] = [];
 
       mapaDias.forEach((eventos, fechaDia) => {
-        const j = procesarJornadaDiaria(eventos, fechaDia, horarioConfig);
-        jornadasSinConsolidar.push(j);
+        const horarioEfectivo = resolverHorarioEfectivoEmpleado({
+          empleadoId: emp.id,
+          fecha: fechaDia,
+          horariosIndividuales: horariosEmp,
+          horarioGeneral: horarioConfig,
+        });
+        const j = procesarJornadaDiaria(
+          eventos,
+          fechaDia,
+          horarioEfectivo.config,
+          hoyMerida
+        );
+        jornadasSinConsolidar.push({
+          ...j,
+          origenHorario: horarioEfectivo.origen,
+          nombreHorario: horarioEfectivo.nombreHorario,
+        });
       });
 
       const { jornadasAjustadas, resumen } = consolidarPeriodoLFT(jornadasSinConsolidar);
@@ -259,6 +286,7 @@ export async function generarExcelReporteAsistencias(filtros: {
       .in("empleado_id", empIds)
       .gte("fecha_hora", inicioUtc)
       .lt("fecha_hora", finExclusivoUtc)
+      .neq("estado", "ANULADA")
       .order("fecha_hora", { ascending: true });
 
     if (asisError) {
